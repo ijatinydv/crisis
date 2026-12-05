@@ -174,7 +174,7 @@ def _build_dashboard(
     from apps.api.main import SimulationState, build_dashboard, create_proposals, replay_actions, simulation_database
 
     try:
-        state = SimulationState.model_validate({"demand_multiplier": demand_multiplier, "actions": actions})
+        state = SimulationState.model_validate({"demand_multiplier": demand_multiplier, "actions": actions, "origin_date": origin_date})
     except ValidationError as exc:
         raise HTTPException(status_code=409, detail="shared action history cannot be extended") from exc
     with simulation_database(origin_date=origin_date) as database:
