@@ -44,6 +44,24 @@ interface Transfer {
   explanation: string
 }
 
+// this describes the shared route limits that shape each transfer proposal
+interface TransportRoute {
+  source: string
+  destination: string
+  arrival_days: number
+  cold_chain_available: boolean
+  capacity_units: number
+  committed_units: number
+  remaining_units: number
+  explanation: string
+}
+
+// this groups cold chain medicine requirements with route capacity snapshots
+interface TransportConstraints {
+  cold_chain_medicines: { id: string; name: string }[]
+  routes: TransportRoute[]
+}
+
 // these fields capture purchase needs when local redistribution is insufficient
 interface Procurement {
   facility: string
@@ -69,6 +87,7 @@ interface Dashboard {
   risks: Risk[]
   expiry: Expiry[]
   transfers: Transfer[]
+  transport_constraints: TransportConstraints
   procurement: Procurement[]
   model: { name: string; description: string; validation: ModelValidation }
 }
@@ -84,6 +103,9 @@ interface SimulationState {
   demand_multiplier: number
   actions: SimulationAction[]
 }
+
+// this keeps the browser from submitting replay histories the api cannot accept
+const MAX_SIMULATION_ACTIONS = 100
 
 // this keeps each dashboard snapshot paired with its replayable state
 interface DashboardSession {
@@ -159,6 +181,14 @@ function normalizeSession(value: unknown): DashboardSession {
       risks: Array.isArray(dashboard.risks) ? dashboard.risks : [],
       expiry: Array.isArray(dashboard.expiry) ? dashboard.expiry : [],
       transfers: Array.isArray(dashboard.transfers) ? dashboard.transfers : [],
+      transport_constraints: {
+        cold_chain_medicines: Array.isArray(dashboard.transport_constraints?.cold_chain_medicines)
+          ? dashboard.transport_constraints.cold_chain_medicines
+          : [],
+        routes: Array.isArray(dashboard.transport_constraints?.routes)
+          ? dashboard.transport_constraints.routes
+          : [],
+      },
       procurement: Array.isArray(dashboard.procurement) ? dashboard.procurement : [],
       model: dashboard.model,
     },
@@ -213,6 +243,11 @@ export default function App() {
 
   // this coordinates action feedback and replaces the view with server state
   async function runAction(key: string, action: SimulationAction | null, success?: string) {
+    if (action && sessionState.actions.length >= MAX_SIMULATION_ACTIONS) {
+      setError(`This demo has reached its ${MAX_SIMULATION_ACTIONS}-action limit. Reset demo data to start again.`)
+      setNotice('')
+      return
+    }
     setBusy(key)
     setError('')
     setNotice('')
@@ -333,12 +368,24 @@ export default function App() {
               <div className="panel-heading compact-heading"><div><p className="eyebrow">REDISTRIBUTION</p><h2 id="transfers-title">Transfer proposals <span className="heading-count">{pendingTransfers.length}</span></h2></div><span className="panel-aside">Reviewed before action</span></div>
               <div className="transfer-list">{dashboard.transfers.map((transfer) => {
                 const pending = ['pending', 'proposed'].includes(transfer.status.toLowerCase())
+                const route = dashboard.transport_constraints.routes.find(
+                  (candidate) => candidate.source === transfer.source && candidate.destination === transfer.destination,
+                )
+                const coldChainRequired = dashboard.transport_constraints.cold_chain_medicines.some(
+                  (medicine) => medicine.name === transfer.medicine,
+                )
                 return <article className="transfer-card" key={transfer.id}>
                   <div className="transfer-main">
                     <div className="transfer-route"><span>{transfer.source}</span><span aria-label="to" className="route-arrow">→</span><strong>{transfer.destination}</strong></div>
                     <div className="transfer-item">{transfer.medicine} <span>·</span> {number(transfer.quantity)} units</div>
                     <p className="transfer-explanation">{transfer.explanation}</p>
                     <div className="transfer-meta"><span>Arrives in <strong>{transfer.arrival_days} days</strong></span><span>Lot {transfer.lot}</span><span>Expires {date(transfer.expires_on)}</span></div>
+                    <div className="transfer-constraints" role="group" aria-label={`Transport constraints for ${transfer.medicine} to ${transfer.destination}`}>
+                      <strong>Transport constraints</strong>
+                      <span>Cold-chain requirement: {coldChainRequired ? 'Required' : 'Not required'}</span>
+                      <span>Route cold-chain capability: {route ? route.cold_chain_available ? 'Available' : 'Unavailable' : 'Unavailable'}</span>
+                      {route && <span>Capacity remaining after pending and in-transit reservations: {number(route.remaining_units)} of {number(route.capacity_units)} units ({number(route.committed_units)} committed).</span>}
+                    </div>
                   </div>
                   <div className="transfer-action">
                     {pending ? <><button className="button button-approve" onClick={() => confirmTransfer(transfer, 'approve')} disabled={Boolean(busy)} aria-label={`Approve transfer of ${transfer.medicine} to ${transfer.destination}`}>{busy === `approve-${transfer.id}` ? 'Saving…' : 'Approve'}</button><button className="reject-button" onClick={() => confirmTransfer(transfer, 'reject')} disabled={Boolean(busy)} aria-label={`Reject transfer of ${transfer.medicine} to ${transfer.destination}`}>{busy === `reject-${transfer.id}` ? 'Saving…' : 'Reject'}</button></> : <span className={`priority priority-${transfer.status.toLowerCase()}`}><span className="priority-dot" />{label(transfer.status)}</span>}
