@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -17,10 +18,13 @@ async def serve_frontend(asset_path: str = "") -> FileResponse:
     if not requested.is_relative_to(root):
         raise HTTPException(status_code=404)
     if not requested.is_file():
+        if asset_path.startswith("assets/"):
+            raise HTTPException(status_code=404, detail="Frontend asset not found", headers={"Cache-Control": "no-store"})
         requested = root / "index.html"
     if not requested.is_file():
         raise HTTPException(status_code=404, detail="Frontend build is missing")
-    return FileResponse(requested)
+    headers = {"Cache-Control": "no-store", "ETag": f'"{sha256(requested.read_bytes()).hexdigest()}"'} if requested == root / "index.html" else {}
+    return FileResponse(requested, headers=headers)
 
 
 app.add_api_route("/{asset_path:path}", serve_frontend, methods=["GET"], include_in_schema=False)
