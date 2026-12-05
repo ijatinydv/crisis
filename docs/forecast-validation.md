@@ -5,8 +5,8 @@ This offline benchmark evaluates demand forecasts using independently generated 
 Run from the repository root:
 
 ```sh
-python3 apps/api/forecast_validation.py --days 224 --seed 202604
-python3 -m pytest apps/api/test_forecast_validation.py -q
+.venv/bin/python apps/api/forecast_validation.py --days 224 --seed 202604
+.venv/bin/python -m pytest apps/api/test_forecast_validation.py -q
 ```
 
 The benchmark requires scikit-learn, already declared in `apps/api/requirements.txt`. The default simulation takes 16 independently seeded series through 224 days and prints the seed, series patterns, explicit shock windows, evaluation origins, aggregate metrics, paired intervals, and pre-/during-/post-shock MAE. Repeating the command with the same options reproduces the report.
@@ -23,7 +23,7 @@ The candidate and production-equivalent model are explicit offline implementatio
 
 ## Reproducible reference run
 
-Command: `python3 apps/api/forecast_validation.py --days 224 --seed 202604`. This generated 16 series (four seasonal, four intermittent, two sparse, two trend, two zero-heavy, and two shock); 1,120 daily forecast observations and 160 forecast windows per method.
+Command: `.venv/bin/python apps/api/forecast_validation.py --days 224 --seed 202604`. This generated 16 series (four seasonal, four intermittent, two sparse, two trend, two zero-heavy, and two shock); 1,120 daily forecast observations and 160 forecast windows per method.
 
 | Method | Daily MAE | Proxy stockout windows | Proxy unmet demand |
 |---|---:|---:|---:|
