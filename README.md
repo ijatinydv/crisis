@@ -4,7 +4,7 @@
 
 > **Simulation only:** facilities, medicines, inventory, demand, routes, forecasts, and decisions are synthetic. Approvals do not move stock. Forecasts have not been validated for clinical or operational use. Do not enter patient data or use this prototype to make real supply decisions.
 
-**Live demo:** No public Vercel URL is configured in this repository. Add the deployed production URL here before submitting.
+**Live demo:** [fieldnote-wheat.vercel.app](https://fieldnote-wheat.vercel.app/)
 
 ## How the demo works
 
@@ -59,7 +59,7 @@ API tests cover replay/state validation, same-origin mutation checks, transfer a
 
 ## Deploy to Vercel
 
-Import this repository into Vercel with the repository root as the project root and keep the checked-in build settings; no output directory or external model API key is required. The deployment uses the Python API and built frontend from the same origin. Follow [the deployment guide](docs/deployment.md), then replace the live-demo notice above with the verified public URL. No deployment URL was found in the repository when this README was prepared.
+Import this repository into Vercel with the repository root as the project root and keep the checked-in build settings; no output directory or external model API key is required. The deployment uses the Python API and built frontend from the same origin. Follow [the deployment guide](docs/deployment.md) to deploy your own instance.
 
 ## Repository map
 
