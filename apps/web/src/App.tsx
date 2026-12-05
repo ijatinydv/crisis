@@ -74,24 +74,40 @@ interface Dashboard {
 }
 
 // this pairs each dashboard snapshot with the state token required for later actions
-interface DashboardSession {
-  dashboard: Dashboard
-  state: string
+// this event log makes the demo reproducible from browser-owned requests
+type SimulationAction =
+  | { action: 'scenario'; demand_multiplier: number }
+  | { action: 'approve' | 'reject'; transfer_id: string }
+
+// this state is replayed from seeded data for every simulation request
+interface SimulationState {
+  demand_multiplier: number
+  actions: SimulationAction[]
 }
 
-// this reads the last signed simulation state so a browser reload resumes the same demo
-function readSessionState(): string | null {
+// this keeps each dashboard snapshot paired with its replayable state
+interface DashboardSession {
+  dashboard: Dashboard
+  state: SimulationState
+}
+
+// this reads saved replay history so browser reloads resume the same simulation
+function readSessionState(): SimulationState {
   try {
-    return window.localStorage.getItem('fieldnote.session-state')
+    const stored = window.localStorage.getItem('fieldnote.session-state')
+    if (!stored) return { demand_multiplier: 1, actions: [] }
+    const value = JSON.parse(stored) as Partial<SimulationState>
+    if (typeof value.demand_multiplier !== 'number' || !Array.isArray(value.actions)) return { demand_multiplier: 1, actions: [] }
+    return { demand_multiplier: value.demand_multiplier, actions: value.actions }
   } catch {
-    return null
+    return { demand_multiplier: 1, actions: [] }
   }
 }
 
-// this preserves the latest server-issued state for later requests and page reloads
-function persistSessionState(state: string): void {
+// this persists replayable actions only after the server accepts and returns them
+function persistSessionState(state: SimulationState): void {
   try {
-    window.localStorage.setItem('fieldnote.session-state', state)
+    window.localStorage.setItem('fieldnote.session-state', JSON.stringify(state))
   } catch {
     return
   }
@@ -115,10 +131,10 @@ function label(value: string): string {
 
 // this retrieves the dashboard and reports malformed or unavailable responses
 async function getDashboard(): Promise<DashboardSession> {
-  const response = await fetch('/api/dashboard', {
+  const response = await fetch('/api/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ state: readSessionState() }),
+    body: JSON.stringify(readSessionState()),
   })
   if (!response.ok) throw new Error(`Dashboard unavailable (${response.status})`)
   return normalizeSession(await response.json())
@@ -128,13 +144,15 @@ async function getDashboard(): Promise<DashboardSession> {
 function normalizeSession(value: unknown): DashboardSession {
   if (!value || typeof value !== 'object') throw new Error('Dashboard response is invalid')
   const data = value as { dashboard?: unknown; state?: unknown }
-  if (typeof data.state !== 'string' || !data.dashboard || typeof data.dashboard !== 'object') {
+  if (!data.state || typeof data.state !== 'object' || !data.dashboard || typeof data.dashboard !== 'object') {
     throw new Error('Dashboard session is incomplete')
   }
   const dashboard = data.dashboard as Partial<Dashboard>
+  const state = data.state as Partial<SimulationState>
   if (!dashboard.summary || !dashboard.model) throw new Error('Dashboard response is incomplete')
+  if (typeof state.demand_multiplier !== 'number' || !Array.isArray(state.actions)) throw new Error('Simulation state is invalid')
   return {
-    state: data.state,
+    state: { demand_multiplier: state.demand_multiplier, actions: state.actions },
     dashboard: {
       as_of: typeof dashboard.as_of === 'string' ? dashboard.as_of : '',
       summary: dashboard.summary,
@@ -150,7 +168,7 @@ function normalizeSession(value: unknown): DashboardSession {
 // this shows the current supply picture and keeps consequential actions reviewable
 export default function App() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
-  const [sessionState, setSessionState] = useState<string | null>(null)
+  const [sessionState, setSessionState] = useState<SimulationState>(() => readSessionState())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [health, setHealth] = useState<'checking' | 'online' | 'offline'>('checking')
@@ -183,23 +201,26 @@ export default function App() {
   }, [refresh])
 
   // this sends simulated actions through the documented api contract
-  async function postAction(path: string, body?: object): Promise<DashboardSession> {
-    const response = await fetch(path, {
+  async function postAction(state: SimulationState): Promise<DashboardSession> {
+    const response = await fetch('/api/simulate', {
       method: 'POST',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
     })
     if (!response.ok) throw new Error(`Action could not be completed (${response.status})`)
     return normalizeSession(await response.json())
   }
 
   // this coordinates action feedback and replaces the view with server state
-  async function runAction(key: string, path: string, body?: object, success?: string) {
+  async function runAction(key: string, action: SimulationAction | null, success?: string) {
     setBusy(key)
     setError('')
     setNotice('')
     try {
-      const next = await postAction(path, body)
+      const nextState = action
+        ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action] }
+        : { demand_multiplier: 1, actions: [] }
+      const next = await postAction(nextState)
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
@@ -217,7 +238,7 @@ export default function App() {
       ? `Approve ${number(transfer.quantity)} units of ${transfer.medicine} from ${transfer.source} to ${transfer.destination}? This is a simulated approval; no stock will move.`
       : `Reject the proposed ${transfer.medicine} transfer to ${transfer.destination}? This is a simulated action.`
     if (window.confirm(summary)) {
-      void runAction(`${action}-${transfer.id}`, `/api/transfers/${encodeURIComponent(transfer.id)}/${action}`, { state: sessionState ?? readSessionState() ?? '' },
+      void runAction(`${action}-${transfer.id}`, { action, transfer_id: transfer.id },
         action === 'approve' ? 'Transfer simulated as approved. Updated supply outlook is shown below.' : 'Transfer simulated as rejected.')
     }
   }
@@ -302,8 +323,8 @@ export default function App() {
               <input id="demand-range" type="range" min="0.8" max="1.8" step="0.1" value={scenario} onChange={(event) => setScenario(Number(event.target.value))} aria-describedby="scenario-hint" />
               <div className="range-labels"><span>−20%</span><span>Baseline</span><span>+80%</span></div>
               <p id="scenario-hint" className="scenario-hint">Adjust the slider, then run a scenario to update the stockout outlook.</p>
-              <button className="button button-light button-full" disabled={Boolean(busy)} onClick={() => void runAction('scenario', '/api/scenario', { state: sessionState ?? readSessionState() ?? '', demand_multiplier: scenario }, `Demand scenario at ${scenario.toFixed(1)}× applied.`)}>{busy === 'scenario' ? 'Running scenario…' : 'Run demand scenario'} <span aria-hidden="true">→</span></button>
-              <button className="reset-button" disabled={Boolean(busy)} onClick={() => { if (window.confirm('Reset the demo to its starting supply data?')) { setScenario(1); void runAction('reset', '/api/reset', undefined, 'Demo reset to starting data.') } }}>Reset demo data</button>
+              <button className="button button-light button-full" disabled={Boolean(busy)} onClick={() => void runAction('scenario', { action: 'scenario', demand_multiplier: scenario }, `Demand scenario at ${scenario.toFixed(1)}× applied.`)}>{busy === 'scenario' ? 'Running scenario…' : 'Run demand scenario'} <span aria-hidden="true">→</span></button>
+              <button className="reset-button" disabled={Boolean(busy)} onClick={() => { if (window.confirm('Reset the demo to its starting supply data?')) { setScenario(1); void runAction('reset', null, 'Demo reset to starting data.') } }}>Reset demo data</button>
             </aside>
           </section>
 
