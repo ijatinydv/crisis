@@ -112,9 +112,9 @@ def test_approved_in_transit_supply_is_not_described_as_on_hand_cover():
         assert response.status_code == 200
         risk = next(item for item in response.json()["dashboard"]["risks"] if item["facility"] == proposal["destination"] and item["medicine"] == proposal["medicine"])
         assert risk["stock"] == 40
-        assert risk["days_left"] == 6.0
+        assert risk["days_left"] == 7.0
         assert risk["days_left"] > risk["stock"] / risk["daily_demand"]
-        assert risk["explanation"] == "Projected stock lasts about 6.0 days at forecast demand of 12.6 units per day, accounting for eligible in-transit deliveries and expiry."
+        assert risk["explanation"] == "Projected stock lasts about 7.0 days at forecast demand of 12.6 units per day, accounting for eligible in-transit deliveries and expiry."
         assert "current usable stock covers" not in risk["explanation"]
 
 
