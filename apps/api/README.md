@@ -1,17 +1,16 @@
 # Medicine supply intelligence API
 
-This API is a synthetic, stateless simulator. Every request creates a fresh temporary SQLite database, replays the submitted browser-owned state, calculates the dashboard, and discards the database. No state is shared or persisted server-side. There is no authentication or authorization, and client state is not a credential; never send real inventory or patient data.
+This API runs a synthetic simulation. Guest requests replay browser-owned state into a temporary SQLite database; guest state is neither authenticated nor shared. Optional shared mode verifies Supabase identities and stores the shared scenario and audit in PostgreSQL after explicit setup. Neither mode is for real inventory or patient data.
 
 ## Run locally
 
 ```sh
-cd apps/api
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
-uvicorn main:app --reload
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r apps/api/requirements-dev.txt
+uvicorn apps.api.main:app --reload
 ```
 
-The Vite app proxies `/api` to this local server. Tests run with `python -m pytest -q`. The Vercel entrypoint is `serve.py:app`; deployment serves the browser app and API on the same origin. No signing secret or database configuration is required.
+The Vite app proxies `/api` to this local server. Tests run with `python -m pytest -q`. The Vercel entrypoint is `serve.py:app`; deployment serves the browser app and API on the same origin. No database configuration is required for guest mode. See [shared-mode setup](../../docs/shared-security.md) for the separately configured Supabase/Postgres mode.
 
 ## Browser-owned simulation contract
 
@@ -36,4 +35,7 @@ Mutations require an `Origin` matching the request host and effective scheme. Th
 
 ## Simulation model
 
-The simulator seeds four facilities, four medicines, lots, directed routes, 84 days of synthetic demand, and open procurement orders. Its default shortage model is a scikit-learn random forest trained on seeded demand and evaluated against the final 14 days held out chronologically; reports include MAE, a training-mean baseline, and 224 held-out observations. CI verifies the trained model, actual holdout, and fixture MAE below baseline; this synthetic result is not evidence of real-world accuracy. Per-worker cache reuses the fitted model, base predictions, and holdout metrics for identical seeded histories, then scales predictions by the demand multiplier, avoiding repeated training during replay. Scikit-learn is installed by default from root `pyproject.toml` and `apps/api/requirements.txt`; CI installs `apps/api/requirements-dev.txt`, which includes that dependency. Vercel fails at startup if scikit-learn is absent, so deployed forecasts never silently fall back. The deterministic trend fallback is only for local installs where scikit-learn is unavailable. Transfer proposal and approval checks use aggregate donor reserves, exact-lot availability, recipient shortfall, transit timing, and expiry. Daily FEFO projections include confirmed in-transit deliveries only if the lot remains usable at arrival. Procurement projects demand across supplier lead time plus buffer, accounting for usable lots, confirmed deliveries, and open orders, but not pending proposals.
+The simulator seeds four facilities, four medicines, lots, directed routes, 84 days of synthetic demand, and open procurement orders. Its default shortage model is a scikit-learn random forest trained on seeded demand and evaluated against the final 14 days held out chronologically; reports include MAE, a training-mean baseline, and 224 held-out observations. CI verifies the trained model, actual holdout, and fixture MAE below baseline; this synthetic result is not evidence of real-world accuracy. Per-worker cache reuses the fitted model, base predictions, and holdout metrics for identical seeded histories, then scales predictions by the demand multiplier, avoiding repeated training during replay. Scikit-learn is installed by default from root `pyproject.toml` and `apps/api/requirements.txt`; CI installs `apps/api/requirements-dev.txt`, which includes that dependency. Vercel fails at startup if scikit-learn is absent, so deployed forecasts never silently fall back. The deterministic trend fallback is only for local installs where scikit-learn is unavailable. Transfer proposal and approval checks use aggregate donor reserves, exact-lot availability, recipient shortfall, transit timing, expiry, cold-chain capability, and cumulative route capacity. Daily FEFO projections include confirmed in-transit deliveries only if the lot remains usable at arrival. Procurement projects demand across supplier lead time plus buffer, accounting for usable lots, confirmed deliveries, and open orders, but not pending proposals.
+
+
+For a separate synthetic stress-test benchmark against stronger baselines, see [forecast validation](../../docs/forecast-validation.md). For the authenticated shared API, setup, frozen scenario timeline, audit limits, and security boundaries, see [shared-mode setup](../../docs/shared-security.md).
