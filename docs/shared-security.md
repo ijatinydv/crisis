@@ -1,0 +1,112 @@
+# Optional shared demo API
+
+This isolated feature adds an authenticated, database-backed shared demand scenario and audit feed. It does not change the existing public guest simulator, create user accounts, approve physical transfers, or establish clinical or operational suitability. Guest requests remain unauthenticated simulations; they are not authorized actions and are not written to shared state or the audit log.
+
+## Router contract
+
+The new `apps/api/shared.py` exports `router` with these routes:
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/shared/scenario` | Returns the single shared scenario version, multiplier, and database timestamp. |
+| `PUT /api/shared/scenario` | Requires `{ "expected_version": 1, "demand_multiplier": 1.25 }`; performs an allowlist check, row lock, version check, update, and audit insert in one transaction. |
+| `GET /api/shared/audit?limit=50` | Returns up to 100 newest scenario changes with database-recorded actor and timestamp. |
+
+Every route requires a bearer access token issued by the configured Supabase Auth project and a matching `shared_private.shared_access` row with `enabled = true`. A missing or invalid token returns `401`; a valid identity without an enabled allowlist record returns `403`; missing configuration, dependencies, schema, or an unavailable identity/database service returns `503`. Updates with a stale version return `409`; oversized streamed bodies return `413`. The update accepts only a bounded multiplier and expected version; extra fields such as actor, role, action, or timestamp are rejected. The actor comes from the verified JWT `sub`; event times come from PostgreSQL.
+
+The canonical shared object is intentionally only a demand multiplier, not a replayed browser action history or a transfer-approval record. Concurrent updates serialize on `SELECT ... FOR UPDATE`; only one write can commit for a version. The audit event shares that transaction, so an update cannot commit without its event. The runtime role has no audit update/delete/truncate privilege. This is append-only for that role, not tamper-proof against database owners, compromised runtime credentials, or a compromised API.
+
+## Parent integration and dependencies
+
+The existing application is unchanged. To expose this optional router, the parent should import `router` from `apps.api.shared` and call `app.include_router(router)` while building the existing FastAPI app, before the frontend catch-all route is attached. Do not mount it unless the database schema, runtime role, dependencies, and hosted environment variables are configured. Existing guest routes should remain clearly separate and must not use this router's service identity or be described as authorized.
+
+The root `pyproject.toml` is the Vercel Python dependency manifest. Add these runtime dependencies there before mounting the router:
+
+```toml
+"PyJWT[crypto]>=2.10,<3",
+"psycopg[binary]>=3.2,<4",
+```
+
+Mirror those dependency ranges in `apps/api/requirements.txt` if local/test installs use that file. The imports in the isolated module are lazy; without those packages the router responds with `503` rather than weakening verification or falling back to guest behavior.
+
+The browser sign-in is not implemented here. If the parent enables it, use Supabase Auth in the frontend with `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`; send the signed-in user's short-lived access token as `Authorization: Bearer ...`. Add a sign-in-only flow; do not add public sign-up or a client-side admin/role claim. A Supabase Auth user must be provisioned by an authorized project administrator and separately enabled in the database allowlist. The frontend publishable key may be public; no database URL, secret key, service-role key, or JWT signing secret may use a `VITE_` name or ship to the browser.
+
+## Supabase and Vercel setup
+
+Create a Supabase project explicitly on the **Free** plan and connect it to the intended Vercel project. Confirm the chosen Marketplace billing plan before installation; Marketplace availability does not make every provider plan free. The Free plan can pause after about seven days of low database activity and does not include automatic backups, so a dormant public demo may require an administrator to resume the project. Never upgrade or add paid compute without explicit approval.
+
+In Supabase, create a private schema, an application login role, and the three tables below as an administrator. Use the Supabase SQL editor or another approved admin path; do not put passwords in source control, issue text, or chat. Create the login role's password in the provider's secure credential flow and use its **shared transaction pooler** connection string from the Dashboard's Connect panel. Configure TLS (`sslmode=require` or stronger). The application role must not own these tables or the schema.
+
+```sql
+CREATE SCHEMA shared_private;
+REVOKE ALL ON SCHEMA shared_private FROM PUBLIC;
+REVOKE ALL ON SCHEMA shared_private FROM anon, authenticated;
+
+CREATE TABLE shared_private.shared_access (
+    user_id uuid PRIMARY KEY,
+    enabled boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE shared_private.shared_scenario (
+    singleton smallint PRIMARY KEY CHECK (singleton = 1),
+    version bigint NOT NULL CHECK (version >= 1),
+    demand_multiplier double precision NOT NULL CHECK (demand_multiplier BETWEEN 0.25 AND 3.0),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE shared_private.shared_audit (
+    scenario_version bigint PRIMARY KEY,
+    actor_user_id uuid NOT NULL,
+    event_type text NOT NULL CHECK (event_type = 'scenario.updated'),
+    previous_demand_multiplier double precision NOT NULL,
+    demand_multiplier double precision NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+INSERT INTO shared_private.shared_scenario (singleton, version, demand_multiplier)
+VALUES (1, 1, 1.0);
+
+REVOKE ALL ON ALL TABLES IN SCHEMA shared_private FROM PUBLIC, anon, authenticated;
+GRANT USAGE ON SCHEMA shared_private TO fieldnote_shared_runtime;
+GRANT SELECT ON shared_private.shared_access TO fieldnote_shared_runtime;
+GRANT SELECT, UPDATE ON shared_private.shared_scenario TO fieldnote_shared_runtime;
+GRANT SELECT, INSERT ON shared_private.shared_audit TO fieldnote_shared_runtime;
+REVOKE UPDATE, DELETE, TRUNCATE ON shared_private.shared_audit FROM fieldnote_shared_runtime;
+```
+
+Create `fieldnote_shared_runtime` as a restricted login role before these grants, for example `CREATE ROLE fieldnote_shared_runtime WITH LOGIN NOINHERIT;`. Set its generated password through an approved secret flow and do not record the value here. Apply `ALTER ROLE fieldnote_shared_runtime SET lock_timeout = '3s';` and `ALTER ROLE fieldnote_shared_runtime SET statement_timeout = '5s';` for bounded requests. If the provider's pooler requires a project-qualified database username, use the exact transaction-pooler URI it shows for that role. Keep the schema out of the Supabase Data API's exposed schemas; also keep `anon` and `authenticated` without grants. This API uses the server-side database role and application allowlist, not Supabase client-side RLS claims.
+
+Provision one Supabase Auth user through the project administrator workflow; public self-registration is not part of this feature. Obtain that user's UUID from the trusted Supabase dashboard, then allow the user explicitly:
+
+```sql
+INSERT INTO shared_private.shared_access (user_id, enabled)
+VALUES ('<authorized-auth-user-uuid>', true);
+```
+
+Revoke access with `UPDATE shared_private.shared_access SET enabled = false WHERE user_id = '<uuid>';`. Do not grant the application role write access to this allowlist. A request rechecks the allowlist inside its database transaction; revocation blocks new checks after it commits, while an operation that already passed its check may finish.
+
+Set these Vercel **server-side** variables for the deployment environment that is intended to use the feature:
+
+| Variable | Value |
+| --- | --- |
+| `SUPABASE_URL` | Supabase project HTTPS URL; used to derive the exact issuer and `/.well-known/jwks.json` URL. |
+| `SHARED_DATABASE_URL` | Restricted role's Supabase shared transaction-pooler URI, kept secret and server-side. |
+| `SHARED_DATABASE_SSLMODE` | `require` (the default) or `verify-full`; only local loopback test databases may use `disable`. |
+| `SHARED_DB_SCHEMA` | `shared_private` (the default). |
+
+Use separate Supabase/Vercel environments for previews and production if preview users or data must not reach production state. Supabase redirect allowlists should contain only the intended frontend origins. No JWT signing secret is configured in the API: it fetches the project's public signing keys over HTTPS, requires `iss`, `aud=authenticated`, `exp`, `iat`, and a UUID `sub`, and only permits asymmetric `ES256`/`RS256` signatures. Key-fetch failures return service unavailable; invalid keys/claims return unauthorized. The API never trusts `user_metadata`, user-controlled roles, timestamps, or an unsigned identity header.
+
+## Local verification
+
+`apps/api/test_shared.py` uses real PostgreSQL transactions and a temporary schema plus a restricted runtime database role. It refuses non-loopback test database URLs and database names that do not include `test`; it does not create hosted resources. Without `SHARED_TEST_DATABASE_URL`, database integration tests skip. JWT test tokens are genuinely signed and cryptographically verified with an ephemeral RSA test key; only remote JWKS key lookup is replaced in tests.
+
+Against a disposable local database named for tests, set `SHARED_TEST_DATABASE_URL` to a loopback PostgreSQL connection and run:
+
+```sh
+SHARED_TEST_DATABASE_URL='postgresql://postgres@127.0.0.1:5432/fieldnote_shared_test' \
+  .venv/bin/pytest -q apps/api/test_shared.py
+```
+
+These routes share a single global demo scenario for all allowlisted users and have no organization boundaries, physical inventory effects, transfer workflow, account recovery, multi-factor policy, or production audit-retention controls. Keep all data synthetic. The shared feature does not upgrade the forecasting model or validate decisions for healthcare operations.
+
+Official setup references: [Supabase Postgres roles and connections](https://supabase.com/docs/guides/database/connecting-to-postgres), [transaction pooling for serverless](https://supabase.com/docs/guides/database/connecting-to-postgres#serverless-and-edge-functions), [JWT verification](https://supabase.com/docs/guides/auth/jwts), [signing keys](https://supabase.com/docs/guides/auth/signing-keys), [private/exposed schemas](https://supabase.com/docs/guides/api/using-custom-schemas), [Vercel Marketplace storage](https://vercel.com/docs/marketplace-storage), and [Vercel Python FastAPI runtime](https://vercel.com/docs/frameworks/backend/fastapi).
