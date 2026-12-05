@@ -93,7 +93,7 @@ td strong { display: block; color: #26362e; font-size: 10px; font-weight: 600; }
 .cell-sub { display: block; margin-top: 3px; color: #606c64; font-size: 9px; }
 .risk-explanation { display: block; max-width: 205px; margin-top: 4px; color: #58655d; font-size: 9px; line-height: 1.4; white-space: normal; }
 .cover-badge { display: inline-block; padding: 4px 7px; border-radius: 3px; color: #426b57; background: #edf4ed; font-family: 'DM Mono', monospace; font-size: 9px; }
-.cover-warning { color: #976520; background: #fbf1df; }
+.cover-warning { color: #805817; background: #fbf1df; }
 .cover-critical { color: #9f493e; background: #f9e9e6; }
 .priority { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 600; }
 .priority-dot { width: 6px; height: 6px; border-radius: 50%; background: #7d9b84; }
