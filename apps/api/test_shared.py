@@ -18,6 +18,17 @@ from psycopg.types.json import Jsonb
 from apps.api import shared
 
 
+# this test verifies shared action replay remains pinned to its stored origin date
+def test_shared_dashboard_replay_uses_explicit_origin_date():
+    origin_date = date(2025, 1, 15)
+    dashboard = shared._build_dashboard(
+        [{"action": "scenario", "demand_multiplier": 1.2}],
+        1.2,
+        origin_date,
+    )
+    assert dashboard["as_of"] == origin_date.isoformat()
+
+
 # this fixture creates isolated database objects only in an explicitly named local test database
 @pytest.fixture
 def shared_db(monkeypatch):

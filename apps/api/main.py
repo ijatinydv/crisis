@@ -113,8 +113,9 @@ class SimulationState(BaseModel):
 
     demand_multiplier: Annotated[float, Field(ge=0.25, le=3.0)] = 1.0
     actions: list[ScenarioAction | TransferAction] = Field(default_factory=list, max_length=100)
+    origin_date: date | None = None
 
-    # this validator keeps the summary multiplier consistent with the final replay action
+    # this validator fixes empty legacy states while rejecting dates beyond the present
     @model_validator(mode="after")
     def validate_multiplier_history(self):
         current = 1.0
@@ -123,6 +124,10 @@ class SimulationState(BaseModel):
                 current = action.demand_multiplier
         if current != self.demand_multiplier:
             raise ValueError("demand_multiplier must match the latest scenario action")
+        if self.origin_date is None and not self.actions:
+            self.origin_date = date.today()
+        if self.origin_date is not None and self.origin_date > date.today():
+            raise ValueError("origin_date cannot be in the future")
         return self
 
 
@@ -168,7 +173,12 @@ def create_app() -> FastAPI:
     # this endpoint validates and replays browser-owned state against a fresh simulation database
     @app.post("/api/simulate")
     def simulate(payload: SimulationState):
-        with simulation_database() as db:
+        if payload.actions and payload.origin_date is None:
+            raise HTTPException(
+                status_code=409,
+                detail="saved actions have no origin_date and cannot be replayed safely; reset the simulation and start a new session",
+            )
+        with simulation_database(origin_date=payload.origin_date) as db:
             replay_actions(db, payload)
             create_proposals(db)
             return {"dashboard": build_dashboard(db), "state": payload.model_dump(mode="json")}
