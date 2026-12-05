@@ -93,7 +93,7 @@ td strong { display: block; color: #26362e; font-size: 10px; font-weight: 600; }
 .cell-sub { display: block; margin-top: 3px; color: #606c64; font-size: 9px; }
 .risk-explanation { display: block; max-width: 205px; margin-top: 4px; color: #58655d; font-size: 9px; line-height: 1.4; white-space: normal; }
 .cover-badge { display: inline-block; padding: 4px 7px; border-radius: 3px; color: #426b57; background: #edf4ed; font-family: 'DM Mono', monospace; font-size: 9px; }
-.cover-warning { color: #976520; background: #fbf1df; }
+.cover-warning { color: #805817; background: #fbf1df; }
 .cover-critical { color: #9f493e; background: #f9e9e6; }
 .priority { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 600; }
 .priority-dot { width: 6px; height: 6px; border-radius: 50%; background: #7d9b84; }
@@ -241,5 +241,61 @@ input[type='range'] { width: 100%; height: 4px; margin: 3px 0; accent-color: #e4
   .panel-aside { display: none; }
   .expiry-quantity span { max-width: 94px; line-height: 1.35; }
   .footer { align-items: flex-start; flex-direction: column; justify-content: center; gap: 5px; padding: 10px 0; }
+}
+
+/* this separates actionable transport facts from proposal rationale */
+.transfer-constraints {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #d2ddd5;
+  border-left: 3px solid var(--pine);
+  border-radius: 4px;
+  color: #26362e;
+  background: #f1f5f1;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* this keeps guest and shared workspaces visible without changing the default mode */
+.mode-switch { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid #c8d4cc; border-radius: 5px; background: #f3f6f3; }
+.mode-switch button { padding: 5px 8px; border: 0; border-radius: 3px; color: #34443b; background: transparent; font-size: 11px; font-weight: 600; }
+.mode-switch button[aria-pressed="true"] { color: #fff; background: var(--pine); }
+
+/* this gives shared authentication and state controls the same readable workspace frame */
+.shared-workspace { display: grid; gap: 20px; max-width: 1040px; margin: 0 auto; padding: 36px 0 64px; }
+.shared-workspace h1 { margin: 0 0 8px; font-family: 'Newsreader', serif; font-size: clamp(30px, 4vw, 44px); font-weight: 500; }
+.shared-workspace h2 { margin: 0; font-size: 18px; }
+.shared-workspace p { color: #4f6056; line-height: 1.6; }
+.shared-heading, .shared-audit-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.shared-heading-actions, .shared-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.shared-version { font-size: 12px; }
+.shared-panel { display: grid; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: 0 4px 16px #22352b0a; }
+.shared-panel label { display: flex; justify-content: space-between; gap: 12px; }
+.shared-panel input[type="range"] { width: 100%; accent-color: var(--pine); }
+.shared-signin { display: grid; gap: 10px; max-width: 440px; padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.shared-signin input { min-height: 42px; padding: 8px 10px; border: 1px solid #aab8ae; border-radius: 4px; color: var(--ink); background: #fff; }
+.shared-signin input:focus-visible { outline-offset: 2px; }
+.shared-error { padding: 12px 14px; border-left: 4px solid #a8473d; border-radius: 4px; color: #702d28 !important; background: #fbefed; }
+.shared-transfer-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.shared-transfer { display: grid; gap: 8px; padding: 16px; border: 1px solid #dce3dd; border-radius: 5px; }
+.shared-transfer p { margin: 0; font-size: 13px; }
+.shared-audit-wrap { width: 100%; overflow-x: auto; }
+.shared-audit-wrap table { min-width: 760px; }
+.shared-audit-wrap code { overflow-wrap: anywhere; }
+
+@media (max-width: 800px) {
+  .topbar-meta { gap: 10px; }
+  .topbar-meta .workspace-name, .topbar-meta .avatar, .topbar-meta .connection { display: none; }
+  .shared-workspace { padding: 28px 0 48px; }
+}
+
+@media (max-width: 560px) {
+  .topbar { gap: 8px; }
+  .mode-switch button { padding: 5px 6px; font-size: 10px; }
+  .shared-heading, .shared-audit-heading { align-items: flex-start; flex-direction: column; }
+  .shared-workspace { padding-top: 22px; }
+  .shared-panel { padding: 15px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
