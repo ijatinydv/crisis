@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install frontend dependencies
+        run: |
+          if [ -f apps/web/package-lock.json ]; then
+            npm ci --prefix apps/web
+          else
+            npm install --prefix apps/web
+          fi
+      - name: Install API and browser test dependencies
+        run: |
+          if [ -f apps/api/requirements.txt ]; then
+            python -m pip install -r apps/api/requirements-dev.txt
+          else
+            python -m pip install fastapi uvicorn
+          fi
+          npm ci
+      - name: Build frontend
+        run: npm --prefix apps/web run build
+      - name: Compile API modules
+        run: python -m compileall -q apps/api
+      - name: Run API tests
+        run: python -m pytest -q apps/api
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run browser smoke and accessibility checks
+        run: npm run test:e2e

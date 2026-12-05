@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm ci --prefix apps/web && npm --prefix apps/web run build",
+  "functions": {
+    "serve.py": {
+      "includeFiles": "apps/web/dist/**"
+    }
+  }
+}
