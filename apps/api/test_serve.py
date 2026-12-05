@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from fastapi.testclient import TestClient
 
 from serve import app
@@ -31,4 +33,4 @@ def test_spa_entry_is_never_cached(tmp_path, monkeypatch):
             assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
             assert "fresh entry" in response.text
-            assert response.headers["etag"] == '"' + __import__("hashlib").sha256(b"<html>fresh entry</html>").hexdigest() + '"'
+            assert response.headers["etag"] == '"' + sha256(b"<html>fresh entry</html>").hexdigest() + '"'
