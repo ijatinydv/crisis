@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img" aria-labelledby="diagram-title diagram-description">
+  <title id="diagram-title">Fieldnote architecture: browser-driven medicine supply simulation</title>
+  <desc id="diagram-description">A React and Vite browser dashboard stores a demand multiplier and ordered simulation actions in browser local storage, then sends them over same-origin HTTPS to a Vercel-hosted FastAPI endpoint. Each request seeds temporary SQLite with synthetic data, obtains cached scikit-learn random-forest forecasts evaluated on a chronological 14-day holdout, and runs FEFO stockout and expiry planning for simulated transfer and procurement proposals. The API returns dashboard data and normalized state. The database is discarded after the response. There are no external services, durable shared database, or real stock movements.</desc>
+
+  <rect width="1600" height="1080" fill="#F7F9FC"/>
+
+  <text x="72" y="67" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" letter-spacing="2">FIELDNOTE / ARCHITECTURE</text>
+  <text x="72" y="116" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="36" font-weight="700">How a simulation request moves</text>
+  <text x="72" y="151" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="17">Browser-owned replay state, seeded synthetic data, and disposable request processing</text>
+
+  <rect x="68" y="230" width="385" height="700" rx="22" fill="#F0F5F8" stroke="#AABCC8" stroke-width="2"/>
+  <text x="94" y="276" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">BROWSER</text>
+  <text x="426" y="276" text-anchor="end" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">React + Vite</text>
+
+  <rect x="94" y="335" width="333" height="185" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <rect x="94" y="335" width="8" height="185" rx="4" fill="#245B79"/>
+  <text x="120" y="373" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Browser replay state</text>
+  <text x="120" y="405" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">localStorage</text>
+  <text x="120" y="433" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Demand multiplier + ordered actions</text>
+  <text x="120" y="459" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Scenario · approve · reject</text>
+  <text x="120" y="490" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Sent with each simulation request</text>
+
+  <path d="M 238 548 L 238 526" fill="none" stroke="#537589" stroke-width="2.5"/>
+  <polygon points="238,520 232,531 244,531" fill="#537589"/>
+  <path d="M 260 526 L 260 548" fill="none" stroke="#537589" stroke-width="2.5"/>
+  <polygon points="260,554 254,543 266,543" fill="#537589"/>
+  <text x="282" y="543" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">render / record</text>
+
+  <rect x="94" y="570" width="333" height="190" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <rect x="94" y="570" width="8" height="190" rx="4" fill="#4D7890"/>
+  <text x="120" y="610" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Dashboard UI</text>
+  <text x="120" y="643" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Forecasts · stock cover · expiry</text>
+  <text x="120" y="670" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Transfer and procurement proposals</text>
+  <text x="120" y="706" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Scenario controls and decision review</text>
+  <text x="120" y="733" fill="#A05224" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">All decisions are simulated</text>
+
+  <rect x="500" y="230" width="1030" height="700" rx="22" fill="#EDF4F8" stroke="#8FA8B8" stroke-width="2"/>
+  <text x="530" y="276" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">HOSTED BACKEND</text>
+  <text x="1500" y="276" text-anchor="end" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Vercel · Python · FastAPI</text>
+
+  <rect x="535" y="325" width="250" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <text x="559" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Simulation API</text>
+  <text x="559" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">POST /api/simulate</text>
+  <text x="559" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Validates multiplier + actions</text>
+  <text x="559" y="450" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Replays submitted history</text>
+  <text x="559" y="481" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">No server-side session</text>
+
+  <rect x="810" y="325" width="300" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <text x="834" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Request simulation</text>
+  <text x="834" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">Temporary SQLite database</text>
+  <text x="834" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Seeded synthetic data:</text>
+  <text x="834" y="450" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Facilities · medicines</text>
+  <text x="834" y="475" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Demand · lots · routes</text>
+  <text x="834" y="500" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Open procurement orders</text>
+  <text x="834" y="530" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Discarded after response</text>
+
+  <rect x="1135" y="325" width="360" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <text x="1159" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Demand forecasting</text>
+  <text x="1159" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">scikit-learn random forest</text>
+  <text x="1159" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Cached forecasts from synthetic demand</text>
+  <text x="1159" y="453" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Chronological 14-day holdout</text>
+  <text x="1159" y="478" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Forecast evaluation</text>
+
+  <path d="M 785 440 L 802 440" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="810,440 798,434 798,446" fill="#245B79"/>
+  <path d="M 1110 440 L 1127 440" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="1135,440 1123,434 1123,446" fill="#245B79"/>
+
+  <path d="M 960 555 L 960 615" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="960,625 954,613 966,613" fill="#245B79"/>
+  <path d="M 1315 555 L 1315 615" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="1315,625 1309,613 1321,613" fill="#245B79"/>
+
+  <rect x="835" y="625" width="660" height="160" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
+  <rect x="835" y="600" width="8" height="160" rx="4" fill="#245B79"/>
+  <text x="862" y="659" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Supply planning</text>
+  <text x="862" y="689" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">FEFO stockout and expiry projections</text>
+  <text x="862" y="716" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Batch-level redistribution proposals + procurement needs</text>
+  <text x="862" y="743" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Lot, route, reserve, arrival, and need checks</text>
+  <text x="862" y="767" fill="#A05224" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">Approval is simulated and replayed; no live stock moves</text>
+
+  <path d="M 1165 785 L 1165 813" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="1165,821 1159,809 1171,809" fill="#245B79"/>
+
+  <rect x="835" y="825" width="660" height="72" rx="16" fill="#E6F2F3" stroke="#4E8790" stroke-width="2"/>
+  <text x="862" y="855" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700">Response to browser</text>
+  <text x="862" y="880" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Dashboard data + normalized replay state</text>
+
+  <path d="M 427 425 L 535 425" fill="none" stroke="#245B79" stroke-width="3"/>
+  <polygon points="535,425 523,419 523,431" fill="#245B79"/>
+  <polygon points="427,425 439,419 439,431" fill="#245B79"/>
+  <text x="481" y="386" text-anchor="middle" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">HTTPS</text>
+  <text x="481" y="465" text-anchor="middle" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12">same origin</text>
+
+  <path d="M 835 861 L 472 861 L 472 697 L 427 697" fill="none" stroke="#26736E" stroke-width="3"/>
+  <polygon points="427,697 439,691 439,703" fill="#26736E"/>
+  <rect x="550" y="846" width="257" height="29" rx="8" fill="#EDF4F8"/>
+  <text x="561" y="866" fill="#26736E" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Dashboard + normalized state</text>
+
+  <rect x="68" y="958" width="1462" height="70" rx="16" fill="#142B3B"/>
+  <text x="96" y="1000" fill="#A7D6D2" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1">BOUNDARIES</text>
+  <text x="250" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No external services</text>
+  <circle cx="428" cy="994" r="3" fill="#A7D6D2"/>
+  <text x="448" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No durable shared database</text>
+  <circle cx="700" cy="994" r="3" fill="#A7D6D2"/>
+  <text x="720" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">Browser history is client-owned</text>
+  <circle cx="1000" cy="994" r="3" fill="#A7D6D2"/>
+  <text x="1020" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No real stock movement</text>
+</svg>
