@@ -1,0 +1,182 @@
+import sqlite3
+from datetime import date
+
+import pytest
+from fastapi import HTTPException
+
+from main import (
+    FACILITIES,
+    MEDICINES,
+    ScenarioAction,
+    SimulationState,
+    build_dashboard,
+    create_proposals,
+    initialize_database,
+    open_database,
+    replay_actions,
+    validate_transfer,
+)
+
+
+# this helper seeds isolated route inventory for focused transport decision tests
+def make_transport_database(path):
+    initialize_database(path)
+    return path
+
+
+# this test protects existing sqlite databases as the transport schema gains constraints
+def test_legacy_database_receives_cold_chain_and_capacity_defaults(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("CREATE TABLE facilities (name TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE medicines (id TEXT PRIMARY KEY, name TEXT NOT NULL, base_daily REAL NOT NULL)")
+        db.execute("CREATE TABLE routes (source TEXT NOT NULL, destination TEXT NOT NULL, arrival_days INTEGER NOT NULL, PRIMARY KEY(source,destination))")
+        db.executemany("INSERT INTO facilities VALUES (?)", [(facility,) for facility in FACILITIES])
+        db.execute("INSERT INTO medicines VALUES ('MED-003', 'Insulin human 100 IU/mL', 8)")
+        db.execute("INSERT INTO routes VALUES ('South Clinic', 'Harbor Clinic', 1)")
+    db.close()
+    initialize_database(path)
+    with open_database(path) as db:
+        insulin = db.execute("SELECT cold_chain_required FROM medicines WHERE id='MED-003'").fetchone()[0]
+        route = db.execute("SELECT cold_chain_available, capacity_units FROM routes WHERE source='South Clinic' AND destination='Harbor Clinic'").fetchone()
+        assert insulin == 1
+        assert route["cold_chain_available"] == 1
+        assert route["capacity_units"] == 120
+
+
+# this helper adds a persisted shipment so tests cover shared active route commitments
+def add_transfer(db, transfer_id, medicine_id, source, destination, quantity, status):
+    medicine_index = next(index for index, medicine in enumerate(MEDICINES) if medicine[0] == medicine_id)
+    facility_index = FACILITIES.index(source)
+    lot_id = f"LOT-{facility_index + 1:02d}-{medicine_index + 1:02d}"
+    arrival_days = db.execute(
+        "SELECT arrival_days FROM routes WHERE source=? AND destination=?",
+        (source, destination),
+    ).fetchone()[0]
+    db.execute(
+        "INSERT INTO transfers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (transfer_id, medicine_id, source, destination, lot_id, quantity, arrival_days, status, "test shipment", date.today().isoformat()),
+    )
+
+
+# this test confirms insulin has a seeded cold-chain route for a critical destination
+def test_critical_insulin_proposal_uses_cold_chain_route(tmp_path):
+    path = make_transport_database(tmp_path / "insulin.sqlite3")
+    with open_database(path) as db:
+        create_proposals(db)
+        insulin = db.execute(
+            "SELECT t.source, t.destination, t.explanation, r.cold_chain_available FROM transfers t JOIN routes r USING(source,destination) WHERE t.medicine_id='MED-003' AND t.status='pending'"
+        ).fetchone()
+        dashboard = build_dashboard(db)
+        critical_medicines = {risk["medicine"] for risk in dashboard["risks"] if risk["status"] == "critical"}
+        proposed_medicines = {transfer["medicine"] for transfer in dashboard["transfers"] if transfer["status"] == "pending"}
+        assert insulin is not None
+        assert insulin["cold_chain_available"] == 1
+        assert "Cold-chain compatible" in insulin["explanation"]
+        assert critical_medicines <= proposed_medicines
+        assert dashboard["transport_constraints"]["cold_chain_medicines"] == [
+            {"id": "MED-003", "name": "Insulin human 100 IU/mL"}
+        ]
+        route = next(
+            route for route in dashboard["transport_constraints"]["routes"]
+            if route["source"] == insulin["source"] and route["destination"] == insulin["destination"]
+        )
+        assert route["committed_units"] >= 29
+        assert route["remaining_units"] == route["capacity_units"] - route["committed_units"]
+        assert "pending and in-transit" in route["explanation"]
+
+
+# this test releases stale reservations and allows a fresh proposal when need returns
+def test_scenario_change_rejects_stale_proposals_and_releases_capacity(tmp_path):
+    path = make_transport_database(tmp_path / "scenario-stale.sqlite3")
+    with open_database(path) as db:
+        replay_actions(
+            db,
+            SimulationState(
+                demand_multiplier=1.0,
+                actions=[
+                    ScenarioAction(action="scenario", demand_multiplier=0.25),
+                    ScenarioAction(action="scenario", demand_multiplier=1.0),
+                ],
+            ),
+        )
+        stale = db.execute(
+            "SELECT status, explanation FROM transfers WHERE id='TR-0001'"
+        ).fetchone()
+        pending = db.execute(
+            "SELECT id, lot_id, source, destination, medicine_id FROM transfers WHERE status='pending'"
+        ).fetchall()
+        dashboard = build_dashboard(db)
+        assert stale["status"] == "rejected"
+        assert stale["explanation"].startswith("Proposal invalidated after scenario change:")
+        assert any(transfer["id"] != "TR-0001" and transfer["medicine_id"] == "MED-001" for transfer in pending)
+        route = next(
+            route for route in dashboard["transport_constraints"]["routes"]
+            if route["source"] == "Elm Hospital" and route["destination"] == "Harbor Clinic"
+        )
+        assert route["committed_units"] > 0
+
+
+# this test prevents proposals from sending insulin over routes without cold-chain handling
+def test_insulin_proposals_are_blocked_when_cold_chain_routes_are_unavailable(tmp_path):
+    path = make_transport_database(tmp_path / "no-cold-chain.sqlite3")
+    with open_database(path) as db:
+        db.execute("UPDATE routes SET cold_chain_available=0")
+        create_proposals(db)
+        assert db.execute("SELECT COUNT(*) FROM transfers WHERE medicine_id='MED-003'").fetchone()[0] == 0
+
+
+# this test proves proposals split to fit the remaining capacity on their exact route
+def test_proposal_quantity_is_limited_by_route_capacity(tmp_path):
+    path = make_transport_database(tmp_path / "route-split.sqlite3")
+    with open_database(path) as db:
+        db.execute("UPDATE routes SET capacity_units=5 WHERE source='Elm Hospital' AND destination='Harbor Clinic'")
+        create_proposals(db)
+        transfer = db.execute(
+            "SELECT quantity FROM transfers WHERE source='Elm Hospital' AND destination='Harbor Clinic' AND medicine_id='MED-001'"
+        ).fetchone()
+        assert transfer["quantity"] == 5
+
+
+# this test accounts for pending and in-transit shipments against one cumulative route limit
+def test_pending_and_in_transit_shipments_share_route_capacity(tmp_path):
+    path = make_transport_database(tmp_path / "aggregate-capacity.sqlite3")
+    with open_database(path) as db:
+        db.execute("UPDATE routes SET capacity_units=20 WHERE source='Elm Hospital' AND destination='Harbor Clinic'")
+        add_transfer(db, "TR-9001", "MED-002", "Elm Hospital", "Harbor Clinic", 8, "pending")
+        add_transfer(db, "TR-9002", "MED-004", "Elm Hospital", "Harbor Clinic", 6, "in_transit")
+        create_proposals(db)
+        committed = db.execute(
+            "SELECT COALESCE(SUM(quantity),0) FROM transfers WHERE source='Elm Hospital' AND destination='Harbor Clinic' AND status IN ('pending','in_transit')"
+        ).fetchone()[0]
+        added = db.execute(
+            "SELECT quantity FROM transfers WHERE source='Elm Hospital' AND destination='Harbor Clinic' AND medicine_id='MED-001'"
+        ).fetchone()
+        assert added["quantity"] <= 6
+        assert committed <= 20
+
+
+# this test rejects an approval when route cold-chain support changed after proposal
+def test_stale_insulin_proposal_rejects_route_without_cold_chain(tmp_path):
+    path = make_transport_database(tmp_path / "stale-cold-chain.sqlite3")
+    with open_database(path) as db:
+        add_transfer(db, "TR-9003", "MED-003", "South Clinic", "Harbor Clinic", 1, "pending")
+        db.execute("UPDATE routes SET cold_chain_available=0 WHERE source='South Clinic' AND destination='Harbor Clinic'")
+        transfer = db.execute("SELECT * FROM transfers WHERE id='TR-9003'").fetchone()
+        with pytest.raises(HTTPException, match="cold chain") as failure:
+            validate_transfer(db, transfer)
+        assert failure.value.status_code == 409
+
+
+# this test rejects stale approvals after other active shipments consume route capacity
+def test_stale_approval_rejects_overbooked_route(tmp_path):
+    path = make_transport_database(tmp_path / "stale-capacity.sqlite3")
+    with open_database(path) as db:
+        db.execute("UPDATE routes SET capacity_units=15 WHERE source='Elm Hospital' AND destination='North Center'")
+        add_transfer(db, "TR-9004", "MED-002", "Elm Hospital", "North Center", 12, "in_transit")
+        add_transfer(db, "TR-9005", "MED-001", "Elm Hospital", "North Center", 5, "pending")
+        transfer = db.execute("SELECT * FROM transfers WHERE id='TR-9005'").fetchone()
+        with pytest.raises(HTTPException, match="overbook route") as failure:
+            validate_transfer(db, transfer)
+        assert failure.value.status_code == 409
