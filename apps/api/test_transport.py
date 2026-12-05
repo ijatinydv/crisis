@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from main import (
     FACILITIES,
@@ -324,6 +325,7 @@ def test_simulate_body_limit_allows_one_hundred_actions():
     body = json.dumps(
         {
             "demand_multiplier": 1.0,
+            "origin_date": date.today().isoformat(),
             "actions": [{"action": "scenario", "demand_multiplier": 1.0} for _ in range(100)],
         },
         separators=(",", ":"),
@@ -332,3 +334,59 @@ def test_simulate_body_limit_allows_one_hundred_actions():
     status, response_body = run_asgi_request(body, content_length=len(body), chunk_size=37)
     assert status == 200
     assert json.loads(response_body)["state"]["actions"][-1]["action"] == "scenario"
+
+
+# this test proves a guest replay stays anchored when the server date advances
+def test_guest_replay_keeps_canonical_origin_date_across_server_days(monkeypatch):
+    import main as api_main
+
+    class ControlledDate(date):
+        current = date.today()
+
+        # this override lets the test advance server time without changing client state
+        @classmethod
+        def today(cls):
+            return cls.current
+
+    monkeypatch.setattr(api_main, "date", ControlledDate)
+    with TestClient(create_app()) as api:
+        api.headers["Origin"] = "http://testserver"
+        first = api.post("/api/simulate", json={"demand_multiplier": 1.0, "actions": []})
+        assert first.status_code == 200
+        canonical_state = first.json()["state"]
+        assert canonical_state["origin_date"] == ControlledDate.current.isoformat()
+        ControlledDate.current += timedelta(days=1)
+        replay = api.post("/api/simulate", json=canonical_state)
+        assert replay.status_code == 200
+        assert replay.json()["state"]["origin_date"] == canonical_state["origin_date"]
+        assert replay.json()["dashboard"] == first.json()["dashboard"]
+
+
+# this test upgrades empty legacy state but rejects history whose seed date was never saved
+def test_guest_legacy_state_upgrade_and_action_history_recovery():
+    with TestClient(create_app()) as api:
+        api.headers["Origin"] = "http://testserver"
+        empty_legacy = api.post("/api/simulate", json={"demand_multiplier": 1.0, "actions": []})
+        assert empty_legacy.status_code == 200
+        assert empty_legacy.json()["state"]["origin_date"] == date.today().isoformat()
+        unsafe_history = api.post(
+            "/api/simulate",
+            json={
+                "demand_multiplier": 1.0,
+                "actions": [{"action": "approve", "transfer_id": "TR-0001"}],
+            },
+        )
+        assert unsafe_history.status_code == 409
+        assert "reset the simulation" in unsafe_history.json()["detail"]
+
+
+# this test prevents client state from selecting a future simulation seed
+def test_guest_origin_date_rejects_future_dates():
+    with TestClient(create_app()) as api:
+        api.headers["Origin"] = "http://testserver"
+        response = api.post(
+            "/api/simulate",
+            json={"demand_multiplier": 1.0, "actions": [], "origin_date": (date.today() + timedelta(days=1)).isoformat()},
+        )
+        assert response.status_code == 422
+        assert "origin_date cannot be in the future" in response.text

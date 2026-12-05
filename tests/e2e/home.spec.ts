@@ -239,6 +239,7 @@ test("action limit is clear and reset remains available", async ({ page }) => {
   const state = {
     demand_multiplier: 1,
     actions: Array.from({ length: 100 }, () => ({ action: "scenario", demand_multiplier: 1 })),
+    origin_date: "2026-12-05",
   };
   const baselineResponsePromise = page.waitForResponse(
     (response) => response.url().endsWith("/api/simulate") && response.request().method() === "POST",
@@ -249,7 +250,7 @@ test("action limit is clear and reset remains available", async ({ page }) => {
   await page.route("**/api/simulate", async (route) => {
     const payload = {
       ...baseline,
-      state: seedLimitState ? state : { demand_multiplier: 1, actions: [] },
+      state: seedLimitState ? state : { demand_multiplier: 1, actions: [], origin_date: baseline.state.origin_date },
     };
     await route.fulfill({ json: payload });
   });
@@ -287,4 +288,80 @@ test("dashboard has no axe wcag 2 violations before or after interactive actions
   await page.getByRole("button", { name: "Run demand scenario" }).click();
   await expect(page.getByRole("status")).toContainText("Demand scenario at 1.1× applied.");
   await expectAccessible(page);
+});
+
+// this preserves the server-issued seed through actions and requests a fresh seed on reset
+test("guest simulation persists its server date and resets with empty action state", async ({ page }) => {
+  const requests: Array<Record<string, unknown>> = [];
+  await page.route("**/api/simulate", async (route) => {
+    requests.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.locator(".metric-grid")).toBeVisible();
+  const savedAfterLoad = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(savedAfterLoad.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  await page.locator("#demand-range").fill("1.1");
+  await page.getByRole("button", { name: /Run demand scenario/ }).click();
+  await expect(page.getByRole("status")).toContainText("Demand scenario at 1.1");
+  const scenarioRequest = requests.find((state) => Array.isArray(state.actions) && state.actions.length === 1);
+  expect(scenarioRequest?.origin_date).toBe(savedAfterLoad.origin_date);
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("new simulation date will be issued");
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "Reset demo data" }).click();
+  await expect(page.getByRole("status")).toContainText("Demo reset to starting data.");
+  expect(requests.at(-1)).toEqual({ demand_multiplier: 1, actions: [] });
+  const savedAfterReset = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(savedAfterReset.actions).toEqual([]);
+  expect(savedAfterReset.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+// this prevents replaying legacy decisions whose original simulation seed is unknown
+test("legacy saved actions require an explicit reset before simulation", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("fieldnote.session-state", JSON.stringify({
+    demand_multiplier: 1,
+    actions: [{ action: "reject", transfer_id: "TR-1001" }],
+  })));
+  const requests: Array<Record<string, unknown>> = [];
+  await page.route("**/api/simulate", async (route) => {
+    requests.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("original simulation date");
+  await expect(page.getByRole("alert")).toContainText("old decisions will not be replayed");
+  await expect(page.getByRole("button", { name: "Reset demo and start a new session" })).toBeVisible();
+  expect(requests).toHaveLength(0);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Reset demo and start a new session" }).click();
+  await expect(page.getByRole("status")).toContainText("Demo reset to starting data.");
+  expect(requests).toEqual([{ demand_multiplier: 1, actions: [] }]);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(saved.actions).toEqual([]);
+  expect(saved.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+// this offers a safe reset path when the server reports a simulation state conflict
+test("simulation conflict explains the server response and offers a confirmed reset", async ({ page }) => {
+  let allowReset = false;
+  let resetRequest: Record<string, unknown> | undefined;
+  await page.route("**/api/simulate", async (route) => {
+    if (!allowReset) {
+      await route.fulfill({ status: 409, json: { detail: "Saved actions have no origin_date and cannot be replayed safely." } });
+      return;
+    }
+    resetRequest = route.request().postDataJSON() as Record<string, unknown>;
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("cannot be replayed safely");
+  const reset = page.getByRole("button", { name: "Reset demo and start a new session" });
+  await expect(reset).toBeVisible();
+  allowReset = true;
+  page.once("dialog", (dialog) => void dialog.accept());
+  await reset.click();
+  await expect(page.getByRole("status")).toContainText("Demo reset to starting data.");
+  expect(resetRequest).toEqual({ demand_multiplier: 1, actions: [] });
 });
