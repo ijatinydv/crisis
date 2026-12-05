@@ -46,7 +46,7 @@ def test_simulation_contract_returns_dashboard_and_client_state():
         assert response.status_code == 200
         body = response.json()
         assert set(body) == {"dashboard", "state"}
-        assert body["state"] == {"demand_multiplier": 1.0, "actions": []}
+        assert body["state"] == {"demand_multiplier": 1.0, "actions": [], "origin_date": date.today().isoformat()}
         assert body["dashboard"]["summary"]["facilities"] == len(FACILITIES)
         assert body["dashboard"]["summary"]["medicines"] == len(MEDICINES)
         assert body["dashboard"]["transfers"]
@@ -89,14 +89,14 @@ def test_approval_and_rejection_replay_from_client_actions():
     with client() as api:
         initial = simulate(api).json()
         proposal = next(item for item in initial["dashboard"]["transfers"] if item["status"] == "pending")
-        approval_state = {"demand_multiplier": 1.0, "actions": [{"action": "approve", "transfer_id": proposal["id"]}]}
+        approval_state = {**initial["state"], "actions": [{"action": "approve", "transfer_id": proposal["id"]}]}
         approved = simulate(api, approval_state)
         assert approved.status_code == 200
         assert next(item for item in approved.json()["dashboard"]["transfers"] if item["id"] == proposal["id"])["status"] == "in_transit"
-        duplicate = simulate(api, {"demand_multiplier": 1.0, "actions": approval_state["actions"] * 2})
+        duplicate = simulate(api, {**approval_state, "actions": approval_state["actions"] * 2})
         assert duplicate.status_code == 409
 
-        rejected_state = {"demand_multiplier": 1.0, "actions": [{"action": "reject", "transfer_id": proposal["id"]}]}
+        rejected_state = {**initial["state"], "actions": [{"action": "reject", "transfer_id": proposal["id"]}]}
         rejected = simulate(api, rejected_state)
         assert rejected.status_code == 200
         assert next(item for item in rejected.json()["dashboard"]["transfers"] if item["id"] == proposal["id"])["status"] == "rejected"
@@ -107,14 +107,14 @@ def test_approved_in_transit_supply_is_not_described_as_on_hand_cover():
     with client() as api:
         initial = simulate(api).json()
         proposal = next(item for item in initial["dashboard"]["transfers"] if item["medicine"] == MEDICINES[0][1] and item["status"] == "pending")
-        state = {"demand_multiplier": 1.0, "actions": [{"action": "approve", "transfer_id": proposal["id"]}]}
+        state = {**initial["state"], "actions": [{"action": "approve", "transfer_id": proposal["id"]}]}
         response = simulate(api, state)
         assert response.status_code == 200
         risk = next(item for item in response.json()["dashboard"]["risks"] if item["facility"] == proposal["destination"] and item["medicine"] == proposal["medicine"])
         assert risk["stock"] == 40
-        assert risk["days_left"] == 6.0
+        assert risk["days_left"] == 7.0
         assert risk["days_left"] > risk["stock"] / risk["daily_demand"]
-        assert risk["explanation"] == "Projected stock lasts about 6.0 days at forecast demand of 12.6 units per day, accounting for eligible in-transit deliveries and expiry."
+        assert risk["explanation"] == "Projected stock lasts about 7.0 days at forecast demand of 12.6 units per day, accounting for eligible in-transit deliveries and expiry."
         assert "current usable stock covers" not in risk["explanation"]
 
 
@@ -124,6 +124,7 @@ def test_transfer_approval_revalidates_need_after_scenario_change():
         initial = simulate(api).json()
         proposal = next(item for item in initial["dashboard"]["transfers"] if item["status"] == "pending")
         state = {
+            **initial["state"],
             "demand_multiplier": 0.25,
             "actions": [
                 {"action": "scenario", "demand_multiplier": 0.25},
@@ -309,7 +310,9 @@ def test_forecast_cache_reuses_training_across_demand_multipliers(tmp_path, monk
 def test_default_scenario_response_latency_is_bounded():
     cached_forecast.cache_clear()
     with client() as api:
-        state = {"demand_multiplier": 1.2, "actions": [{"action": "scenario", "demand_multiplier": 1.2}]}
+        initial = simulate(api).json()
+        cached_forecast.cache_clear()
+        state = {**initial["state"], "demand_multiplier": 1.2, "actions": [{"action": "scenario", "demand_multiplier": 1.2}]}
         started = perf_counter()
         response = simulate(api, state)
         elapsed = perf_counter() - started

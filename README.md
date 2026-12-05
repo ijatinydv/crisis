@@ -2,7 +2,7 @@
 
 **See shortages sooner. Test a response before it becomes a real-world decision.** Fieldnote is a medicine-supply planning prototype for a regional health network. It brings projected demand, stockout risk, expiring batches, transfer options, and procurement needs into one operator view.
 
-> **Simulation only:** facilities, medicines, inventory, demand, routes, forecasts, and decisions are synthetic. Approvals do not move stock. Forecasts have not been validated for clinical or operational use. Do not enter patient data or use this prototype to make real supply decisions.
+> **Simulation only:** facilities, medicines, inventory, demand, routes, forecasts, and decisions are synthetic. Approvals do not move stock, whether in guest or optional shared mode. Forecasts have not been validated for clinical or operational use. Do not enter patient data or use this prototype to make real supply decisions.
 
 **Live demo:** [fieldnote-wheat.vercel.app](https://fieldnote-wheat.vercel.app/)
 
@@ -17,13 +17,13 @@
 
 - Forecasts daily facility demand and shortage timing with a scikit-learn random forest. The seeded model uses weekday and trend features, then projects demand over a seven-day horizon.
 - Projects consumption and expiry by batch using first-expiry-first-out (FEFO), including whether a transfer could arrive before a lot expires.
-- Proposes transfers only when medicine/lot availability, donor reserves, recipient shortfall, transit timing, and expiry checks pass. Pending proposals are not counted as confirmed supply.
+- Proposes transfers only when medicine/lot availability, donor reserves, recipient shortfall, transit timing, expiry, cold-chain compatibility, and shared route-capacity checks pass. Transport capacities are synthetic unit-based assumptions. Pending proposals are not counted as confirmed supply.
 - Recomputes stockout and procurement projections after approved simulated transfers, accounting for eligible deliveries and open orders.
-- Lets an operator change demand, approve or reject proposals, reload the page, and reset the demo. The browser keeps the action history; there is no shared or durable server-side session.
+- Lets a guest change demand, approve or reject proposals, reload the page, and reset the demo. Guest action history and its frozen simulation date stay in the browser. Older saved histories without that date require an explicit reset rather than an unsafe replay. An optional shared mode supports authorized participants and a database-backed audit after separate Supabase setup.
 
 ## Forecast method and limits
 
-The default model is an 80-tree `RandomForestRegressor` with weekday and trend inputs. Its check uses 84 days of seeded synthetic facility history, holds out the final 14 days chronologically (224 observations), and compares mean absolute error (MAE) with a training-mean baseline. The dashboard shows the validation summary; automated API tests check the synthetic holdout against that baseline. This is a small, synthetic consistency check—not independent validation, a clinical study, or evidence of accuracy on real demand. No real-world accuracy claim is made. Local environments can use a deterministic trend fallback if scikit-learn is unavailable; Vercel requires scikit-learn and fails at startup rather than silently switching methods.
+The default model is an 80-tree `RandomForestRegressor` with weekday and trend inputs. Its check uses 84 days of seeded synthetic facility history, holds out the final 14 days chronologically (224 observations), and compares mean absolute error (MAE) with a training-mean baseline. The dashboard shows the validation summary; automated API tests check the synthetic holdout against that baseline. This is a small, synthetic consistency check—not independent validation, a clinical study, or evidence of accuracy on real demand. A separate [stress-test benchmark](docs/forecast-validation.md) compares the model with seasonal-naive and rolling-mean baselines on independently generated synthetic series, including demand shocks. The current forest does not consistently beat simpler baselines; the report includes limitations and reproducible results. No real-world accuracy claim is made. Local environments can use a deterministic trend fallback if scikit-learn is unavailable; Vercel requires scikit-learn and fails at startup rather than silently switching methods.
 
 ## Architecture
 
@@ -31,7 +31,7 @@ The default model is an 80-tree `RandomForestRegressor` with weekday and trend i
 
 [Open the full-size diagram](docs/architecture.svg) · [PNG version](docs/architecture.png)
 
-The React/TypeScript and Vite interface sends the browser-owned scenario and ordered actions to a FastAPI endpoint. The API validates and replays the state against a freshly seeded temporary SQLite database, derives the dashboard, then discards that database. `serve.py` serves the built frontend and API from one origin on Vercel; `vercel.json` configures the deployment. See [deployment notes](docs/deployment.md) and [architecture and safety boundaries](docs/architecture.md).
+In guest mode, the React/TypeScript interface sends browser-owned actions to FastAPI, which validates and replays them against a temporary SQLite database. Optional shared mode verifies Supabase identities and an allowlist, then uses a PostgreSQL-backed shared scenario and append-only-to-the-runtime-role audit history. Both paths remain synthetic; the shared service requires separate provisioning. `serve.py` serves the built frontend and API from one origin on Vercel; `vercel.json` configures the deployment. See [deployment notes](docs/deployment.md) and [architecture and safety boundaries](docs/architecture.md).
 
 ## Run locally
 
@@ -52,14 +52,16 @@ After the development setup has created `.venv`, run:
 npm ci
 npx playwright install chromium
 PATH="$PWD/.venv/bin:$PATH" npm run test:e2e
+E2E_SHARED_MODE=1 PATH="$PWD/.venv/bin:$PATH" npm run test:e2e -- tests/e2e/shared.spec.ts
+.venv/bin/python apps/api/forecast_validation.py --days 224 --seed 202604
 npm --prefix apps/web run build
 ```
 
-API tests cover replay/state validation, same-origin mutation checks, transfer and expiry rules, projections, forecast behavior, and the Vercel model requirement. Playwright exercises the operator flow at a mobile viewport and runs axe checks tagged for WCAG 2/2.1 A/AA. These automated checks are not a full security review or an accessibility certification.
+API tests cover replay/state validation, same-origin mutation checks, transfer and expiry rules, projections, forecast behavior, and the Vercel model requirement. Playwright exercises the operator flow at a mobile viewport and runs axe checks tagged for WCAG 2/2.1 A/AA. Shared Postgres integration tests run in CI against a disposable database; without its local test URL they are skipped. These automated checks are not a full security review or an accessibility certification.
 
 ## Deploy to Vercel
 
-Import this repository into Vercel with the repository root as the project root and keep the checked-in build settings; no output directory or external model API key is required. The deployment uses the Python API and built frontend from the same origin. Follow [the deployment guide](docs/deployment.md) to deploy your own instance.
+Import this repository into Vercel with the repository root as the project root and keep the checked-in build settings; no output directory or external model API key is required. The deployment uses the Python API and built frontend from the same origin. Follow [the deployment guide](docs/deployment.md) to deploy your own instance. Shared mode is disabled until a Supabase project and restricted database role are configured as described in [shared-mode setup](docs/shared-security.md).
 
 ## Repository map
 
@@ -71,4 +73,4 @@ Import this repository into Vercel with the repository root as the project root 
 
 ## Security and limitations
 
-Mutation requests require a matching same-origin `Origin` header, but the app has no authentication, authorization, durable shared storage, or tamper-proof audit trail. Browser state is replayable and can be lost with browser data; Vercel storage is not used for a durable record. This is a hackathon simulation, not a healthcare information system. Keep it on synthetic data and independently verify any idea before applying it outside the demo.
+Mutation requests require a matching same-origin `Origin` header. Guest mode has no authentication or durable shared state; its browser history is replayable and can be lost. Optional shared mode requires a verified Supabase identity, a database-backed allowlist, and a restricted PostgreSQL role; audit records are append-only for that role, not tamper-proof against database owners. Hosted shared mode remains unverified until a Supabase project is configured. This is a hackathon simulation, not a healthcare information system. Keep it on synthetic data and independently verify any idea before applying it outside the demo.
