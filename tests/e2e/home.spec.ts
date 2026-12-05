@@ -1,5 +1,22 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+// this checks every rendered state against the same wcag requirements
+async function expectAccessible(page: Page) {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  expect(results.violations).toEqual([]);
+}
+
+// this reaches controls with tab alone so interaction coverage cannot hide pointer barriers
+async function tabTo(page: Page, target: Locator) {
+  for (let index = 0; index < 60; index += 1) {
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  throw new Error("Target was not reachable by keyboard navigation");
+}
 
 // keeps the primary landmark and heading available to assistive technology
 test("home route exposes a main landmark and page heading", async ({ page }) => {
@@ -14,6 +31,9 @@ test("operator can review and approve a proposal, resume it, change demand, and 
   await page.goto("/");
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("region", { name: "Stockout risk table" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    await page.evaluate(() => document.documentElement.clientWidth),
+  );
 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("Reset the demo to its starting supply data?");
@@ -106,11 +126,153 @@ test("operator can review and approve a proposal, resume it, change demand, and 
   ).toBeVisible();
 });
 
-// guards common accessible patterns on the rendered dashboard
-test("home route has no axe wcag 2 accessibility violations", async ({ page }) => {
+// checks major dashboard sections and their accessibility tree names
+test("dashboard sections expose useful landmarks, headings, and tables", async ({ page }) => {
   await page.goto("/");
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
-  expect(results.violations).toEqual([]);
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Stockout risk table" })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Forecast model information" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pressure-test demand" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Transfer proposals" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Expiry watch" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Procurement needs" })).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(2);
+
+  const snapshot = await page.getByRole("main").ariaSnapshot();
+  expect(snapshot).toContain('heading "Stockout watch"');
+  expect(snapshot).toContain('heading "Procurement needs"');
+});
+
+// this confirms insulin proposals disclose only the finalized route constraint values
+test("insulin proposal shows cold-chain capability and post-reservation route capacity", async ({ page }) => {
+  const responsePromise = page.waitForResponse(
+    (response) => response.url().endsWith("/api/simulate") && response.request().method() === "POST",
+  );
+  await page.goto("/");
+  const response = await responsePromise;
+  const payload = await response.json();
+  const transport = payload.dashboard.transport_constraints;
+  const insulin = transport.cold_chain_medicines[0];
+  expect(insulin).toBeTruthy();
+  const transfer = payload.dashboard.transfers.find((candidate: { medicine: string }) => candidate.medicine === insulin.name);
+  expect(transfer).toBeTruthy();
+  if (!transfer) throw new Error("Expected a proposal for the cold-chain medicine");
+  const route = transport.routes.find(
+    (candidate: { source: string; destination: string }) => candidate.source === transfer.source && candidate.destination === transfer.destination,
+  );
+  expect(route).toBeTruthy();
+  if (!route) throw new Error("Expected transport metadata for the insulin proposal route");
+  expect(route.cold_chain_available).toBe(true);
+
+  const card = page.locator(".transfer-card").filter({ hasText: transfer.medicine }).filter({ hasText: transfer.destination });
+  await expect(card.getByText("Cold-chain requirement: Required")).toBeVisible();
+  await expect(card.getByText("Route cold-chain capability: Available")).toBeVisible();
+  await expect(card.getByText(
+    `Capacity remaining after pending and in-transit reservations: ${new Intl.NumberFormat("en").format(route.remaining_units)} of ${new Intl.NumberFormat("en").format(route.capacity_units)} units (${new Intl.NumberFormat("en").format(route.committed_units)} committed).`,
+  )).toBeVisible();
+});
+
+// exercises every consequential action using visible focus and keyboard input only
+test("operator can review, confirm, change demand, and reset with the keyboard", async ({ page }) => {
+  await page.goto("/");
+
+  const transfersLink = page.getByRole("link", { name: /^Transfers/ });
+  await tabTo(page, transfersLink);
+  await expect(transfersLink).toBeFocused();
+  await expect(transfersLink).toHaveCSS("outline-width", "3px");
+  await expect(transfersLink).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#transfers$/);
+
+  const approveButton = page.getByRole("button", { name: /^Approve transfer of / }).first();
+  await tabTo(page, approveButton);
+  await expect(approveButton).toBeFocused();
+  await expect(approveButton).toHaveCSS("outline-width", "3px");
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("simulated approval");
+    await dialog.accept();
+  });
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toContainText("Transfer simulated as approved.");
+
+  const demandSlider = page.getByRole("slider", { name: /^Demand change/ });
+  await tabTo(page, demandSlider);
+  await page.keyboard.press("ArrowRight");
+  await expect(demandSlider).toHaveValue("1.1");
+
+  const runScenario = page.getByRole("button", { name: "Run demand scenario" });
+  await tabTo(page, runScenario);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toContainText("Demand scenario at 1.1× applied.");
+
+  const resetButton = page.getByRole("button", { name: "Reset demo data" });
+  await tabTo(page, resetButton);
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("Reset the demo to its starting supply data?");
+    await dialog.accept();
+  });
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toContainText("Demo reset to starting data.");
+  await expect(page.getByRole("button", { name: /^Approve transfer of / }).first()).toBeVisible();
+});
+
+// keeps unavailable service feedback recoverable through the visible retry control
+test("dashboard error state offers a working retry", async ({ page }) => {
+  let failFirstRequest = true;
+  await page.route("**/api/simulate", async (route) => {
+    if (failFirstRequest) {
+      failFirstRequest = false;
+      await route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("Dashboard unavailable (503)");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+});
+
+// explains the api history boundary before the browser submits an invalid next action
+test("action limit is clear and reset remains available", async ({ page }) => {
+  const state = {
+    demand_multiplier: 1,
+    actions: Array.from({ length: 100 }, () => ({ action: "scenario", demand_multiplier: 1 })),
+  };
+  await page.addInitScript(
+    (value) => localStorage.setItem("fieldnote.session-state", JSON.stringify(value)),
+    state,
+  );
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  await page.getByRole("button", { name: "Run demand scenario" }).click();
+  await expect(page.getByRole("alert")).toContainText("100-action limit");
+  const resetButton = page.getByRole("button", { name: "Reset demo data" });
+  await expect(resetButton).toBeEnabled();
+  const savedState = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(savedState.actions).toHaveLength(100);
+  page.once("dialog", async (dialog) => dialog.accept());
+  await resetButton.click();
+  await expect(page.getByRole("status")).toContainText("Demo reset to starting data.");
+  const resetState = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(resetState.actions).toHaveLength(0);
+});
+
+// guards the base dashboard and changed simulation state without suppressing axe findings
+test("dashboard has no axe wcag 2 violations before or after interactive actions", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  await expectAccessible(page);
+
+  page.once("dialog", async (dialog) => dialog.accept());
+  await page.getByRole("button", { name: /^Approve transfer of / }).first().click();
+  await expect(page.getByRole("status")).toContainText("Transfer simulated as approved.");
+  await expectAccessible(page);
+
+  await page.getByRole("slider", { name: /^Demand change/ }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("button", { name: "Run demand scenario" }).click();
+  await expect(page.getByRole("status")).toContainText("Demand scenario at 1.1× applied.");
+  await expectAccessible(page);
 });
