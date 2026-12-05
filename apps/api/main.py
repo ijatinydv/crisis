@@ -26,6 +26,69 @@ MEDICINES = [
     ("MED-004", "Artemether-lumefantrine 20/120 mg"),
 ]
 STOCK_DAYS = [3, 13, 34, 20]
+COLD_CHAIN_ROUTES = {
+    ("Elm Hospital", "Harbor Clinic"),
+    ("Elm Hospital", "South Clinic"),
+    ("North Center", "Harbor Clinic"),
+    ("North Center", "South Clinic"),
+    ("South Clinic", "Harbor Clinic"),
+}
+STALE_PROPOSAL_PREFIX = "Proposal invalidated after scenario change: "
+SIMULATE_BODY_LIMIT_BYTES = 16 * 1024
+
+
+# this middleware caps simulation payload buffering before application parsing
+class SimulationBodyLimitMiddleware:
+    # this initializer binds the body gate to the request application
+    def __init__(self, app):
+        self.app = app
+
+    # this handler counts streamed bytes and rejects oversized simulation requests
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/simulate":
+            await self.app(scope, receive, send)
+            return
+
+        headers = {key.lower(): value for key, value in scope.get("headers", [])}
+        content_length = headers.get(b"content-length")
+        if content_length:
+            try:
+                if int(content_length) > SIMULATE_BODY_LIMIT_BYTES:
+                    response = JSONResponse(status_code=413, content={"detail": "simulation request body exceeds 16 KB"})
+                    await response(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        body = bytearray()
+        disconnected = False
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected = True
+                break
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > SIMULATE_BODY_LIMIT_BYTES:
+                response = JSONResponse(status_code=413, content={"detail": "simulation request body exceeds 16 KB"})
+                await response(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        # this receiver replays only the bounded body already checked above
+        replay_pending = True
+
+        async def replay_receive():
+            nonlocal replay_pending
+            if replay_pending:
+                replay_pending = False
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            if disconnected:
+                return {"type": "http.disconnect"}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 
 # this action records a scenario change in chronological replay history
@@ -78,6 +141,7 @@ def create_app() -> FastAPI:
     if os.getenv("VERCEL") == "1":
         require_trained_forecaster()
     app = FastAPI(title="Medicine Supply Intelligence API", version="1.0.0")
+    app.add_middleware(SimulationBodyLimitMiddleware)
 
     # this middleware rejects cross-origin writes while preserving Vercel's external HTTPS origin
     @app.middleware("http")
@@ -133,6 +197,7 @@ def replay_actions(db: sqlite3.Connection, state: SimulationState) -> None:
     for action in state.actions:
         if isinstance(action, ScenarioAction):
             db.execute("UPDATE settings SET value=? WHERE key='demand_multiplier'", (str(action.demand_multiplier),))
+            invalidate_stale_proposals(db)
             create_proposals(db)
             continue
         with db:
@@ -149,6 +214,19 @@ def replay_actions(db: sqlite3.Connection, state: SimulationState) -> None:
             else:
                 db.execute("UPDATE transfers SET status='rejected' WHERE id=?", (action.transfer_id,))
         create_proposals(db)
+
+
+# this helper releases route and stock reservations when a scenario makes proposals unsafe
+def invalidate_stale_proposals(db: sqlite3.Connection) -> None:
+    pending = db.execute("SELECT * FROM transfers WHERE status='pending' ORDER BY id").fetchall()
+    for transfer in pending:
+        try:
+            validate_transfer(db, transfer)
+        except HTTPException as exc:
+            db.execute(
+                "UPDATE transfers SET status='rejected', explanation=? WHERE id=? AND status='pending'",
+                (f"{STALE_PROPOSAL_PREFIX}{exc.detail}", transfer["id"]),
+            )
 
 
 # this wrapper closes sqlite connections after their transaction scopes complete
@@ -170,7 +248,7 @@ def simulation_date(db: sqlite3.Connection) -> date:
     return date.fromisoformat(db.execute("SELECT value FROM settings WHERE key='as_of'").fetchone()[0])
 
 
-# this initializer creates and seeds a repeatable relational model for the simulator
+# this initializer seeds handling requirements and route limits for repeatable transfer decisions
 def initialize_database(path: Path, reset: bool = False, *, origin_date: date | None = None) -> None:
     with open_database(path) as db:
         if reset:
@@ -178,29 +256,41 @@ def initialize_database(path: Path, reset: bool = False, *, origin_date: date | 
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS facilities (name TEXT PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS medicines (id TEXT PRIMARY KEY, name TEXT NOT NULL, base_daily REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS medicines (id TEXT PRIMARY KEY, name TEXT NOT NULL, base_daily REAL NOT NULL, cold_chain_required INTEGER NOT NULL DEFAULT 0 CHECK(cold_chain_required IN (0,1)));
             CREATE TABLE IF NOT EXISTS lots (id TEXT PRIMARY KEY, medicine_id TEXT NOT NULL REFERENCES medicines(id), expires_on TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS inventory (facility TEXT NOT NULL REFERENCES facilities(name), lot_id TEXT NOT NULL REFERENCES lots(id), quantity INTEGER NOT NULL CHECK(quantity >= 0), PRIMARY KEY(facility, lot_id));
             CREATE TABLE IF NOT EXISTS demand (facility TEXT NOT NULL, medicine_id TEXT NOT NULL, day TEXT NOT NULL, quantity REAL NOT NULL, PRIMARY KEY(facility, medicine_id, day));
-            CREATE TABLE IF NOT EXISTS routes (source TEXT NOT NULL, destination TEXT NOT NULL, arrival_days INTEGER NOT NULL, PRIMARY KEY(source, destination));
+            CREATE TABLE IF NOT EXISTS routes (source TEXT NOT NULL, destination TEXT NOT NULL, arrival_days INTEGER NOT NULL, cold_chain_available INTEGER NOT NULL DEFAULT 0 CHECK(cold_chain_available IN (0,1)), capacity_units INTEGER NOT NULL DEFAULT 120 CHECK(capacity_units > 0), PRIMARY KEY(source, destination));
             CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, medicine_id TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, lot_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0), arrival_days INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in_transit','rejected')), explanation TEXT NOT NULL, created_on TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS procurement_orders (id TEXT PRIMARY KEY, facility TEXT NOT NULL, medicine_id TEXT NOT NULL, quantity INTEGER NOT NULL, lead_days INTEGER NOT NULL, status TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """
         )
+        medicine_columns = {row["name"] for row in db.execute("PRAGMA table_info(medicines)")}
+        if "cold_chain_required" not in medicine_columns:
+            db.execute("ALTER TABLE medicines ADD COLUMN cold_chain_required INTEGER NOT NULL DEFAULT 0 CHECK(cold_chain_required IN (0,1))")
+            db.execute("UPDATE medicines SET cold_chain_required=1 WHERE id='MED-003'")
+        route_columns = {row["name"] for row in db.execute("PRAGMA table_info(routes)")}
+        if "cold_chain_available" not in route_columns:
+            db.execute("ALTER TABLE routes ADD COLUMN cold_chain_available INTEGER NOT NULL DEFAULT 0 CHECK(cold_chain_available IN (0,1))")
+            db.executemany("UPDATE routes SET cold_chain_available=1 WHERE source=? AND destination=?", sorted(COLD_CHAIN_ROUTES))
+        if "capacity_units" not in route_columns:
+            db.execute("ALTER TABLE routes ADD COLUMN capacity_units INTEGER NOT NULL DEFAULT 120 CHECK(capacity_units > 0)")
         if db.execute("SELECT COUNT(*) FROM facilities").fetchone()[0]:
             return
         today = origin_date or date.today()
         db.executemany("INSERT INTO facilities(name) VALUES (?)", [(facility,) for facility in FACILITIES])
         db.executemany(
-            "INSERT INTO medicines(id, name, base_daily) VALUES (?, ?, ?)",
-            [(medicine_id, name, base) for (medicine_id, name), base in zip(MEDICINES, (18, 12, 8, 10))],
+            "INSERT INTO medicines(id, name, base_daily, cold_chain_required) VALUES (?, ?, ?, ?)",
+            [(medicine_id, name, base, int(medicine_id == "MED-003")) for (medicine_id, name), base in zip(MEDICINES, (18, 12, 8, 10))],
         )
         for source in FACILITIES:
             for destination in FACILITIES:
                 if source != destination:
                     distance = (FACILITIES.index(source) + FACILITIES.index(destination)) % 3 + 1
-                    db.execute("INSERT INTO routes VALUES (?, ?, ?)", (source, destination, distance))
+                    cold_chain = int((source, destination) in COLD_CHAIN_ROUTES)
+                    capacity = 75 + ((FACILITIES.index(source) + FACILITIES.index(destination)) % 4) * 25
+                    db.execute("INSERT INTO routes(source, destination, arrival_days, cold_chain_available, capacity_units) VALUES (?, ?, ?, ?, ?)", (source, destination, distance, cold_chain, capacity))
         for facility_index, facility in enumerate(FACILITIES):
             for medicine_index, (medicine_id, _) in enumerate(MEDICINES):
                 lot_id = f"LOT-{facility_index + 1:02d}-{medicine_index + 1:02d}"
@@ -297,7 +387,7 @@ def cached_forecast(rows: tuple[tuple[str, str, str, float], ...], today: str) -
     report = {"name": model_name, "description": "Daily demand forecast from synthetic facility history using weekday and trend features.", "validation": validation}
     return tuple(base_forecast), report
 
-# this helper simulates FEFO consumption, expiry, and timed deliveries
+# this helper preserves fractional forecast consumption across fefo lots and days
 def simulate_stock(db: sqlite3.Connection, facility: str, medicine_id: str, daily: float, horizon: int = 365) -> tuple[int | None, list[dict[str, object]]]:
     today = simulation_date(db)
     lots = [dict(row) for row in db.execute("SELECT l.id AS lot_id, l.expires_on, i.quantity FROM lots l JOIN inventory i ON i.lot_id=l.id WHERE i.facility=? AND l.medicine_id=? AND i.quantity>0", (facility, medicine_id))]
@@ -310,25 +400,26 @@ def simulate_stock(db: sqlite3.Connection, facility: str, medicine_id: str, dail
         current = today + timedelta(days=offset)
         for lot in list(lots):
             if date.fromisoformat(str(lot["expires_on"])) < current:
-                expired.append({**lot, "expired_on": str(lot["expires_on"])})
+                expired.append({**lot, "quantity": math.ceil(float(lot["quantity"])), "expired_on": str(lot["expires_on"])})
                 lots.remove(lot)
         lots.extend(dict(lot) for lot in arrivals.get(offset, []) if date.fromisoformat(str(lot["expires_on"])) >= current)
         lots.sort(key=lambda lot: (str(lot["expires_on"]), str(lot["lot_id"])))
         remaining = daily
         for lot in lots:
-            used = min(int(lot["quantity"]), remaining)
-            lot["quantity"] = int(lot["quantity"]) - math.ceil(used)
-            remaining -= used
-            if remaining <= 0:
+            used = min(float(lot["quantity"]), remaining)
+            lot["quantity"] = float(lot["quantity"]) - used
+            remaining = max(0.0, remaining - used)
+            if remaining <= 1e-9:
+                remaining = 0.0
                 break
-        if remaining > 0 and stockout is None:
+        if remaining > 1e-9 and stockout is None:
             stockout = offset
-        lots = [lot for lot in lots if int(lot["quantity"]) > 0]
-    expired.extend({**lot, "expired_on": str(lot["expires_on"])} for lot in lots if date.fromisoformat(str(lot["expires_on"])) <= today + timedelta(days=90))
+        lots = [lot for lot in lots if float(lot["quantity"]) > 1e-9]
+    expired.extend({**lot, "quantity": math.ceil(float(lot["quantity"])), "expired_on": str(lot["expires_on"])} for lot in lots if date.fromisoformat(str(lot["expires_on"])) <= today + timedelta(days=90))
     return stockout, expired
 
 
-# this helper estimates actual daily shortages after fefo expiry and confirmed arrivals
+# this helper preserves fractional consumption and rounds only total unit shortfall upward
 def projected_shortfall(db: sqlite3.Connection, facility: str, medicine_id: str, daily: float, horizon: int) -> int:
     today = simulation_date(db)
     lots = [dict(row) for row in db.execute("SELECT l.id AS lot_id, l.expires_on, i.quantity FROM inventory i JOIN lots l ON l.id=i.lot_id WHERE i.facility=? AND l.medicine_id=? AND i.quantity>0", (facility, medicine_id))]
@@ -343,24 +434,29 @@ def projected_shortfall(db: sqlite3.Connection, facility: str, medicine_id: str,
         lots.sort(key=lambda lot: (str(lot["expires_on"]), str(lot["lot_id"])))
         remaining = daily
         for lot in lots:
-            consumed = min(int(lot["quantity"]), remaining)
-            lot["quantity"] = int(lot["quantity"]) - math.ceil(consumed)
-            remaining -= consumed
-            if remaining <= 0:
+            consumed = min(float(lot["quantity"]), remaining)
+            lot["quantity"] = float(lot["quantity"]) - consumed
+            remaining = max(0.0, remaining - consumed)
+            if remaining <= 1e-9:
+                remaining = 0.0
                 break
+        if remaining <= 1e-9:
+            remaining = 0.0
         shortage += max(0.0, remaining)
-        lots = [lot for lot in lots if int(lot["quantity"]) > 0]
+        lots = [lot for lot in lots if float(lot["quantity"]) > 1e-9]
     return math.ceil(shortage)
 
 
-# this helper adds safe exact-lot proposals while preserving existing decisions
+# this helper proposes only transfers compatible with handling and shared route capacity
 def create_proposals(db: sqlite3.Connection) -> None:
     forecast, _ = forecast_demand(db)
     today = simulation_date(db)
-    existing = {(row["source"], row["destination"], row["medicine_id"], row["lot_id"]) for row in db.execute("SELECT source, destination, medicine_id, lot_id FROM transfers")}
+    cold_chain_required = {row["id"]: bool(row["cold_chain_required"]) for row in db.execute("SELECT id, cold_chain_required FROM medicines")}
+    existing = {(row["source"], row["destination"], row["medicine_id"], row["lot_id"]) for row in db.execute("SELECT source, destination, medicine_id, lot_id FROM transfers WHERE status<>'rejected' OR explanation NOT LIKE ?", (f"{STALE_PROPOSAL_PREFIX}%",))}
     pending_source = {(row["source"], row["lot_id"]): row["quantity"] for row in db.execute("SELECT source, lot_id, SUM(quantity) AS quantity FROM transfers WHERE status = 'pending' GROUP BY source, lot_id")}
     pending_source_medicine = {(row["source"], row["medicine_id"]): row["quantity"] for row in db.execute("SELECT source, medicine_id, SUM(quantity) AS quantity FROM transfers WHERE status='pending' GROUP BY source, medicine_id")}
     pending_destination = {(row["destination"], row["medicine_id"]): row["quantity"] for row in db.execute("SELECT destination, medicine_id, SUM(quantity) AS quantity FROM transfers WHERE status='pending' AND arrival_days<=7 GROUP BY destination, medicine_id")}
+    route_loads = {(row["source"], row["destination"]): row["quantity"] for row in db.execute("SELECT source, destination, SUM(quantity) AS quantity FROM transfers WHERE status IN ('pending','in_transit') GROUP BY source, destination")}
     next_id = db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] + 1
     for medicine_id, _ in MEDICINES:
         for destination in FACILITIES:
@@ -370,7 +466,12 @@ def create_proposals(db: sqlite3.Connection) -> None:
             for source in FACILITIES:
                 if source == destination or need <= 0:
                     continue
-                route = db.execute("SELECT arrival_days FROM routes WHERE source=? AND destination=?", (source, destination)).fetchone()
+                route = db.execute("SELECT arrival_days, cold_chain_available, capacity_units FROM routes WHERE source=? AND destination=?", (source, destination)).fetchone()
+                if not route or (cold_chain_required[medicine_id] and not route["cold_chain_available"]):
+                    continue
+                capacity_remaining = route["capacity_units"] - route_loads.get((source, destination), 0)
+                if capacity_remaining <= 0:
+                    continue
                 lots = db.execute("SELECT l.id, l.expires_on, i.quantity FROM lots l JOIN inventory i ON i.lot_id=l.id WHERE i.facility=? AND l.medicine_id=? ORDER BY l.expires_on", (source, medicine_id)).fetchall()
                 for lot in lots:
                     if (source, destination, medicine_id, lot["id"]) in existing:
@@ -384,26 +485,29 @@ def create_proposals(db: sqlite3.Connection) -> None:
                     donor_usable = db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM inventory i JOIN lots l ON l.id=i.lot_id WHERE i.facility=? AND l.medicine_id=? AND l.expires_on>=?", (source, medicine_id, reserve_horizon)).fetchone()[0]
                     donor_surplus = donor_usable - pending_source_medicine.get((source, medicine_id), 0) - donor_reserve
                     available = lot["quantity"] - pending_source.get((source, lot["id"]), 0)
-                    quantity = min(need, max(0, available), max(0, donor_surplus))
+                    quantity = min(need, max(0, available), max(0, donor_surplus), capacity_remaining)
                     if quantity <= 0:
                         continue
                     transfer_id = f"TR-{next_id:04d}"
-                    explanation = f"Moves {quantity} units of the exact lot while keeping {donor_reserve} units reserved at {source}; arrival is estimated in {route['arrival_days']} days."
+                    handling = "Cold-chain compatible route available" if cold_chain_required[medicine_id] else "Standard handling route"
+                    explanation = f"{handling}; commits {quantity} of {route['capacity_units']} route-capacity units, keeps {donor_reserve} donor-reserve units at {source}, and arrives in {route['arrival_days']} days before the projected stockout in {stockout_days} days."
                     db.execute("INSERT INTO transfers VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)", (transfer_id, medicine_id, source, destination, lot["id"], quantity, route["arrival_days"], explanation, today.isoformat()))
                     existing.add((source, destination, medicine_id, lot["id"]))
                     pending_source[(source, lot["id"])] = pending_source.get((source, lot["id"]), 0) + quantity
                     pending_source_medicine[(source, medicine_id)] = pending_source_medicine.get((source, medicine_id), 0) + quantity
                     pending_destination[(destination, medicine_id)] = pending_destination.get((destination, medicine_id), 0) + quantity
+                    route_loads[(source, destination)] = route_loads.get((source, destination), 0) + quantity
+                    capacity_remaining -= quantity
                     next_id += 1
                     need -= quantity
                     if need <= 0:
                         break
 
 
-# this helper rejects stale or unsafe proposals before an atomic source-stock deduction
+# this helper rejects proposals whose stock handling or route commitments became unsafe
 def validate_transfer(db: sqlite3.Connection, transfer: sqlite3.Row) -> None:
     inventory = db.execute("SELECT i.quantity, l.expires_on, l.medicine_id FROM inventory i JOIN lots l ON l.id=i.lot_id WHERE i.facility=? AND i.lot_id=?", (transfer["source"], transfer["lot_id"])).fetchone()
-    if not inventory or inventory["medicine_id"] != transfer["medicine_id"]:
+    if not inventory or inventory["medicine_id"] != transfer["medicine_id"] or inventory["quantity"] < transfer["quantity"]:
         raise HTTPException(status_code=409, detail="the proposed medicine lot is no longer available")
     forecast, _ = forecast_demand(db)
     daily = forecast[(transfer["source"], transfer["medicine_id"])]
@@ -417,11 +521,17 @@ def validate_transfer(db: sqlite3.Connection, transfer: sqlite3.Row) -> None:
     today = simulation_date(db)
     if inventory["expires_on"] <= (today + timedelta(days=transfer["arrival_days"] + 7)).isoformat():
         raise HTTPException(status_code=409, detail="the exact lot will expire before safe arrival and use")
-    route = db.execute("SELECT arrival_days FROM routes WHERE source=? AND destination=?", (transfer["source"], transfer["destination"])).fetchone()
+    route = db.execute("SELECT arrival_days, cold_chain_available, capacity_units FROM routes WHERE source=? AND destination=?", (transfer["source"], transfer["destination"])).fetchone()
     elapsed = max(0, (today - date.fromisoformat(transfer["created_on"])).days)
     expected_arrival = max(0, route["arrival_days"] - elapsed) if route else None
     if not route or expected_arrival != transfer["arrival_days"]:
         raise HTTPException(status_code=409, detail="the proposed route is no longer valid")
+    cold_chain_required = db.execute("SELECT cold_chain_required FROM medicines WHERE id=?", (transfer["medicine_id"],)).fetchone()[0]
+    if cold_chain_required and not route["cold_chain_available"]:
+        raise HTTPException(status_code=409, detail="the route cannot maintain the medicine cold chain")
+    committed = db.execute("SELECT COALESCE(SUM(quantity),0) FROM transfers WHERE source=? AND destination=? AND status IN ('pending','in_transit') AND id<>?", (transfer["source"], transfer["destination"], transfer["id"])).fetchone()[0]
+    if committed + transfer["quantity"] > route["capacity_units"]:
+        raise HTTPException(status_code=409, detail="approval would overbook route shipment capacity")
     destination_daily = forecast[(transfer["destination"], transfer["medicine_id"])]
     destination_stockout, _ = simulate_stock(db, transfer["destination"], transfer["medicine_id"], destination_daily)
     if destination_stockout is None or transfer["arrival_days"] >= destination_stockout:
@@ -442,7 +552,7 @@ def get_pending_transfer(db: sqlite3.Connection, transfer_id: str) -> sqlite3.Ro
     return transfer
 
 
-# this helper builds the public response from inventory, demand, route, and order records
+# this helper exposes decisions with the route limits that make them safe to evaluate
 def build_dashboard(db: sqlite3.Connection) -> dict[str, object]:
     forecast, model = forecast_demand(db)
     today = simulation_date(db)
@@ -468,6 +578,25 @@ def build_dashboard(db: sqlite3.Connection) -> dict[str, object]:
     transfers = []
     for transfer in db.execute("SELECT t.*, m.name AS medicine, l.expires_on FROM transfers t JOIN medicines m ON m.id=t.medicine_id JOIN lots l ON l.id=t.lot_id ORDER BY t.id"):
         transfers.append({"id": transfer["id"], "medicine": transfer["medicine"], "source": transfer["source"], "destination": transfer["destination"], "quantity": transfer["quantity"], "arrival_days": transfer["arrival_days"], "lot": transfer["lot_id"], "expires_on": transfer["expires_on"], "status": transfer["status"], "explanation": transfer["explanation"]})
+    cold_chain_medicines = [
+        {"id": row["id"], "name": row["name"]}
+        for row in db.execute("SELECT id, name FROM medicines WHERE cold_chain_required=1 ORDER BY id")
+    ]
+    transport_routes = []
+    for route in db.execute("SELECT source, destination, arrival_days, cold_chain_available, capacity_units FROM routes ORDER BY source, destination"):
+        committed = db.execute("SELECT COALESCE(SUM(quantity),0) FROM transfers WHERE source=? AND destination=? AND status IN ('pending','in_transit')", (route["source"], route["destination"])).fetchone()[0]
+        remaining = max(0, route["capacity_units"] - committed)
+        compatibility = "supports cold-chain shipments" if route["cold_chain_available"] else "cannot carry cold-chain medicines"
+        transport_routes.append({
+            "source": route["source"],
+            "destination": route["destination"],
+            "arrival_days": route["arrival_days"],
+            "cold_chain_available": bool(route["cold_chain_available"]),
+            "capacity_units": route["capacity_units"],
+            "committed_units": committed,
+            "remaining_units": remaining,
+            "explanation": f"{compatibility}; {committed} of {route['capacity_units']} route units are committed across pending and in-transit shipments, with {remaining} remaining.",
+        })
     procurement = []
     for facility in FACILITIES:
         for medicine_id, medicine_name in MEDICINES:
@@ -478,7 +607,7 @@ def build_dashboard(db: sqlite3.Connection) -> dict[str, object]:
             if quantity:
                 procurement.append({"facility": facility, "medicine": medicine_name, "quantity": quantity, "lead_days": lead_days, "explanation": f"Target covers {lead_days} lead days plus 7 buffer days, net of stock, in-transit transfers, and open orders."})
     critical = sum(item["status"] == "critical" for item in risks)
-    return {"as_of": today.isoformat(), "summary": {"facilities": len(FACILITIES), "medicines": len(MEDICINES), "critical": critical, "expiring_units": expiry_units}, "risks": risks, "expiry": expiry, "transfers": transfers, "procurement": procurement, "model": model}
+    return {"as_of": today.isoformat(), "summary": {"facilities": len(FACILITIES), "medicines": len(MEDICINES), "critical": critical, "expiring_units": expiry_units}, "risks": risks, "expiry": expiry, "transfers": transfers, "procurement": procurement, "model": model, "transport_constraints": {"cold_chain_medicines": cold_chain_medicines, "routes": transport_routes}}
 
 
 app = create_app()
