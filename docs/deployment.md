@@ -22,7 +22,7 @@ No API secret or external service credential is required for the guest replay-st
 
 ## API state and storage behavior
 
-The frontend sends simulation state to `POST /api/simulate`. The request contains a demand multiplier and an ordered action history; the response contains the computed dashboard and normalized state. Sending the empty/default state resets the demo. The backend validates the multiplier and action list, replays it against a newly seeded SQLite database, and discards that database after the response.
+The frontend sends simulation state to `POST /api/simulate`. The request contains a demand multiplier, a server-issued frozen origin date, and an ordered action history; the response contains the computed dashboard and normalized state. Sending the empty/default state resets the demo. The backend validates the multiplier and action list, replays it against a newly seeded SQLite database, and discards that database after the response.
 
 This state is browser-owned and replayable, not signed, encrypted, or stored in a server-side session. The guest API revalidates transfer actions but does not authenticate users or create a tamper-proof audit log. Shared mode uses separately authenticated, database-backed state when configured. Vercel `/tmp` is temporary per-instance scratch storage, not persistent or shared storage. Do not rely on state surviving browser storage loss or being available on another device. The app uses synthetic data only and is not suitable for patient information or durable workflows.
 
