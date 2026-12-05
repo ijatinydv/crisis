@@ -103,6 +103,7 @@ type SimulationAction =
 interface SimulationState {
   demand_multiplier: number
   actions: SimulationAction[]
+  origin_date?: string
 }
 
 // this keeps the browser from submitting replay histories the api cannot accept
@@ -121,7 +122,11 @@ function readSessionState(): SimulationState {
     if (!stored) return { demand_multiplier: 1, actions: [] }
     const value = JSON.parse(stored) as Partial<SimulationState>
     if (typeof value.demand_multiplier !== 'number' || !Array.isArray(value.actions)) return { demand_multiplier: 1, actions: [] }
-    return { demand_multiplier: value.demand_multiplier, actions: value.actions }
+    return {
+      demand_multiplier: value.demand_multiplier,
+      actions: value.actions,
+      ...(typeof value.origin_date === 'string' ? { origin_date: value.origin_date } : {}),
+    }
   } catch {
     return { demand_multiplier: 1, actions: [] }
   }
@@ -133,6 +138,17 @@ function persistSessionState(state: SimulationState): void {
     window.localStorage.setItem('fieldnote.session-state', JSON.stringify(state))
   } catch {
     return
+  }
+}
+
+// this preserves api status and validation details for safe recovery choices
+class SimulationResponseError extends Error {
+  status: number
+
+  // this keeps status codes available to recovery controls
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
   }
 }
 
@@ -154,12 +170,20 @@ function label(value: string): string {
 
 // this retrieves the dashboard and reports malformed or unavailable responses
 async function getDashboard(): Promise<DashboardSession> {
+  const savedState = readSessionState()
+  if (savedState.actions.length > 0 && !savedState.origin_date) {
+    throw new SimulationResponseError(409, 'Saved demo actions do not include their original simulation date. Reset the demo to start a new session safely; the old decisions will not be replayed.')
+  }
   const response = await fetch('/api/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(readSessionState()),
+    body: JSON.stringify(savedState),
   })
-  if (!response.ok) throw new Error(`Dashboard unavailable (${response.status})`)
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { detail?: unknown } | null
+    const detail = typeof payload?.detail === 'string' ? payload.detail : `Dashboard unavailable (${response.status})`
+    throw new SimulationResponseError(response.status, detail)
+  }
   return normalizeSession(await response.json())
 }
 
@@ -174,8 +198,15 @@ function normalizeSession(value: unknown): DashboardSession {
   const state = data.state as Partial<SimulationState>
   if (!dashboard.summary || !dashboard.model) throw new Error('Dashboard response is incomplete')
   if (typeof state.demand_multiplier !== 'number' || !Array.isArray(state.actions)) throw new Error('Simulation state is invalid')
+  if (state.actions.length > 0 && typeof state.origin_date !== 'string') {
+    throw new SimulationResponseError(409, 'The server did not return the original simulation date for saved actions. Reset the demo to start a new session safely.')
+  }
   return {
-    state: { demand_multiplier: state.demand_multiplier, actions: state.actions },
+    state: {
+      demand_multiplier: state.demand_multiplier,
+      actions: state.actions,
+      ...(typeof state.origin_date === 'string' ? { origin_date: state.origin_date } : {}),
+    },
     dashboard: {
       as_of: typeof dashboard.as_of === 'string' ? dashboard.as_of : '',
       summary: dashboard.summary,
@@ -198,7 +229,6 @@ function normalizeSession(value: unknown): DashboardSession {
 
 // this shows the current supply picture and keeps consequential actions reviewable
 export default function App() {
-  // this keeps the isolated unauthenticated guest demo as the initial workspace
   const [mode, setMode] = useState<'guest' | 'shared'>('guest')
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
   const [sessionState, setSessionState] = useState<SimulationState>(() => readSessionState())
@@ -208,8 +238,8 @@ export default function App() {
   const [busy, setBusy] = useState('')
   const [scenario, setScenario] = useState(1)
   const [notice, setNotice] = useState('')
+  const [conflictRequiresReset, setConflictRequiresReset] = useState(false)
 
-  // this refreshes the dashboard while preserving a usable retry state
   const refresh = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -218,14 +248,15 @@ export default function App() {
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
+      setConflictRequiresReset(false)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Unable to load the dashboard')
+      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
     } finally {
       setLoading(false)
     }
   }, [])
 
-  // this loads initial dashboard and health state when the console opens
   useEffect(() => {
     void refresh()
     fetch('/api/health')
@@ -233,14 +264,17 @@ export default function App() {
       .catch(() => setHealth('offline'))
   }, [refresh])
 
-  // this sends simulated actions through the documented api contract
   async function postAction(state: SimulationState): Promise<DashboardSession> {
     const response = await fetch('/api/simulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state),
     })
-    if (!response.ok) throw new Error(`Action could not be completed (${response.status})`)
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as { detail?: unknown } | null
+      const detail = typeof payload?.detail === 'string' ? payload.detail : `Action could not be completed (${response.status})`
+      throw new SimulationResponseError(response.status, detail)
+    }
     return normalizeSession(await response.json())
   }
 
@@ -251,23 +285,38 @@ export default function App() {
       setNotice('')
       return
     }
+    if (action && sessionState.actions.length > 0 && !sessionState.origin_date) {
+      setError('Saved demo actions are missing their original simulation date. Reset the demo to start a new session safely.')
+      setConflictRequiresReset(true)
+      setNotice('')
+      return
+    }
     setBusy(key)
     setError('')
     setNotice('')
     try {
       const nextState = action
-        ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action] }
+        ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action], origin_date: sessionState.origin_date }
         : { demand_multiplier: 1, actions: [] }
       const next = await postAction(nextState)
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
+      setConflictRequiresReset(false)
       setNotice(success ?? 'Dashboard updated')
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'The action could not be completed')
+      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
     } finally {
       setBusy('')
     }
+  }
+
+  // this starts a fresh server-seeded guest session only after explicit confirmation
+  async function resetDemo() {
+    if (!window.confirm('Reset the demo to its starting supply data? Saved simulated decisions will be cleared and a new simulation date will be issued.')) return
+    setScenario(1)
+    await runAction('reset', null, 'Demo reset to starting data.')
   }
 
   // this asks for explicit operator confirmation before simulated transfer changes
@@ -281,7 +330,6 @@ export default function App() {
     }
   }
 
-  // this keeps the navigation count limited to proposals that still need review
   const pendingTransfers = dashboard?.transfers.filter((transfer) => ['pending', 'proposed'].includes(transfer.status.toLowerCase())) ?? []
 
   return (
@@ -325,7 +373,7 @@ export default function App() {
           </div>
         </section>
 
-        {error && <div className="alert alert-error" role="alert"><span><strong>Could not update supply data.</strong> {error}</span><button onClick={() => void refresh()}>Try again</button></div>}
+        {error && <div className="alert alert-error" role="alert"><span><strong>Could not update supply data.</strong> {error}</span><button onClick={() => void refresh()}>Try again</button>{conflictRequiresReset && mode === 'guest' && <button onClick={() => void resetDemo()}>Reset demo and start a new session</button>}</div>}
         {notice && <div className="alert alert-success" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice('')}>Dismiss</button></div>}
 
         {loading && !dashboard ? <div className="loading-state" role="status"><span className="loader" />Loading the latest supply picture…</div> : dashboard ? <>
@@ -367,7 +415,7 @@ export default function App() {
               <div className="range-labels"><span>−20%</span><span>Baseline</span><span>+80%</span></div>
               <p id="scenario-hint" className="scenario-hint">Adjust the slider, then run a scenario to update the stockout outlook.</p>
               <button className="button button-light button-full" disabled={Boolean(busy)} onClick={() => void runAction('scenario', { action: 'scenario', demand_multiplier: scenario }, `Demand scenario at ${scenario.toFixed(1)}× applied.`)}>{busy === 'scenario' ? 'Running scenario…' : 'Run demand scenario'} <span aria-hidden="true">→</span></button>
-              <button className="reset-button" disabled={Boolean(busy)} onClick={() => { if (window.confirm('Reset the demo to its starting supply data?')) { setScenario(1); void runAction('reset', null, 'Demo reset to starting data.') } }}>Reset demo data</button>
+              <button className="reset-button" disabled={Boolean(busy)} onClick={() => void resetDemo()}>Reset demo data</button>
             </aside>
           </section>
 

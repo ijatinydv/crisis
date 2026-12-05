@@ -19,7 +19,7 @@
 - Projects consumption and expiry by batch using first-expiry-first-out (FEFO), including whether a transfer could arrive before a lot expires.
 - Proposes transfers only when medicine/lot availability, donor reserves, recipient shortfall, transit timing, expiry, cold-chain compatibility, and shared route-capacity checks pass. Transport capacities are synthetic unit-based assumptions. Pending proposals are not counted as confirmed supply.
 - Recomputes stockout and procurement projections after approved simulated transfers, accounting for eligible deliveries and open orders.
-- Lets a guest change demand, approve or reject proposals, reload the page, and reset the demo. Guest action history stays in the browser. An optional shared mode supports authorized participants and a database-backed audit after separate Supabase setup.
+- Lets a guest change demand, approve or reject proposals, reload the page, and reset the demo. Guest action history and its frozen simulation date stay in the browser. Older saved histories without that date require an explicit reset rather than an unsafe replay. An optional shared mode supports authorized participants and a database-backed audit after separate Supabase setup.
 
 ## Forecast method and limits
 
