@@ -340,6 +340,7 @@ def test_simulate_body_limit_allows_one_hundred_actions():
 def test_guest_replay_keeps_canonical_origin_date_across_server_days(monkeypatch):
     import main as api_main
 
+    # this clock lets the test verify replay across calendar boundaries
     class ControlledDate(date):
         current = date.today()
 
