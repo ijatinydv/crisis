@@ -1,109 +1,155 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img" aria-labelledby="diagram-title diagram-description">
-  <title id="diagram-title">Fieldnote architecture: browser-driven medicine supply simulation</title>
-  <desc id="diagram-description">A React and Vite browser dashboard stores a demand multiplier and ordered simulation actions in browser local storage, then sends them over same-origin HTTPS to a Vercel-hosted FastAPI endpoint. Each request seeds temporary SQLite with synthetic data, obtains cached scikit-learn random-forest forecasts evaluated on a chronological 14-day holdout, and runs FEFO stockout and expiry planning for simulated transfer and procurement proposals. The API returns dashboard data and normalized state. The database is discarded after the response. There are no external services, durable shared database, or real stock movements.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1280" viewBox="0 0 1600 1280" role="img" aria-labelledby="diagram-title diagram-description">
+  <title id="diagram-title">Fieldnote simulation architecture</title>
+  <desc id="diagram-description">Two isolated synthetic simulation paths. Optional shared mode uses Supabase Auth JWTs, FastAPI verification and a database access allowlist to read and version-lock canonical scenario state and append-only audit records in hosted Postgres. Guest mode keeps action history in browser local storage and sends it to a stateless FastAPI endpoint that creates disposable SQLite for each request. Both paths use synthetic forecasts and supply planning; no real stock is transferred.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#526780"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#158277"/>
+    </marker>
+    <style>
+      text { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #172b43; }
+      .title { font-size: 38px; font-weight: 720; letter-spacing: -0.7px; }
+      .subtitle { font-size: 17px; fill: #53677e; }
+      .eyebrow { font-size: 13px; font-weight: 750; letter-spacing: 1.35px; }
+      .section-title { font-size: 23px; font-weight: 700; }
+      .section-note { font-size: 14px; fill: #5c7087; }
+      .node-title { font-size: 18px; font-weight: 700; }
+      .node-copy { font-size: 14px; fill: #4d6279; }
+      .small { font-size: 13px; fill: #53677e; }
+      .label { font-size: 12px; font-weight: 650; fill: #53677e; }
+      .card { fill: #ffffff; stroke: #d9e2ec; stroke-width: 1.5; }
+      .node { fill: #ffffff; stroke: #d4dee9; stroke-width: 1.5; }
+      .shared-node { fill: #f7fcfb; stroke: #b9ddd7; stroke-width: 1.5; }
+      .line { fill: none; stroke: #526780; stroke-width: 2.2; marker-end: url(#arrow); }
+      .shared-line { fill: none; stroke: #158277; stroke-width: 2.2; marker-end: url(#arrow-teal); }
+    </style>
+  </defs>
+  <rect width="1600" height="1280" fill="#f3f6fa"/>
 
-  <rect width="1600" height="1080" fill="#F7F9FC"/>
+  <g>
+    <text x="76" y="86" class="eyebrow" fill="#158277">FIELDNOTE · SYSTEM OVERVIEW</text>
+    <text x="76" y="137" class="title">Two ways to run the same synthetic simulation</text>
+    <text x="76" y="174" class="subtitle">Guest sessions stay in the browser; optional shared sessions add authenticated, versioned scenario state.</text>
+  </g>
 
-  <text x="72" y="67" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" letter-spacing="2">FIELDNOTE / ARCHITECTURE</text>
-  <text x="72" y="116" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="36" font-weight="700">How a simulation request moves</text>
-  <text x="72" y="151" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="17">Browser-owned replay state, seeded synthetic data, and disposable request processing</text>
+  <g>
+    <rect x="64" y="210" width="1472" height="500" rx="22" fill="#eef8f6" stroke="#c9e3df" stroke-width="1.5"/>
+    <text x="100" y="254" class="eyebrow" fill="#158277">OPTIONAL · SHARED AUTHENTICATED MODE</text>
+    <rect x="1260" y="229" width="235" height="34" rx="17" fill="#fff4df" stroke="#e9cf9d"/>
+    <text x="1377" y="251" text-anchor="middle" class="small" fill="#805b16" font-weight="700">NOT CURRENTLY PROVISIONED</text>
+    <text x="100" y="287" class="section-note">Requires a configured Supabase project, hosted database, runtime settings, and explicitly allowlisted users.</text>
 
-  <rect x="68" y="230" width="385" height="700" rx="22" fill="#F0F5F8" stroke="#AABCC8" stroke-width="2"/>
-  <text x="94" y="276" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">BROWSER</text>
-  <text x="426" y="276" text-anchor="end" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">React + Vite</text>
+    <rect x="100" y="330" width="280" height="166" rx="15" class="shared-node"/>
+    <circle cx="130" cy="365" r="14" fill="#d8efeb"/>
+    <text x="130" y="370" text-anchor="middle" class="small" fill="#126e65" font-weight="800">1</text>
+    <text x="155" y="371" class="node-title">Shared workspace</text>
+    <text x="124" y="410" class="node-copy">
+      <tspan x="124" dy="0">User chooses shared mode</tspan>
+      <tspan x="124" dy="22">and signs in; guest state</tspan>
+      <tspan x="124" dy="22">remains separate.</tspan>
+    </text>
 
-  <rect x="94" y="335" width="333" height="185" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <rect x="94" y="335" width="8" height="185" rx="4" fill="#245B79"/>
-  <text x="120" y="373" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Browser replay state</text>
-  <text x="120" y="405" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">localStorage</text>
-  <text x="120" y="433" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Demand multiplier + ordered actions</text>
-  <text x="120" y="459" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Scenario · approve · reject</text>
-  <text x="120" y="490" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Sent with each simulation request</text>
+    <path d="M 380 412 H 443" class="shared-line"/>
+    <text x="411" y="393" text-anchor="middle" class="label">sign-in</text>
 
-  <path d="M 238 548 L 238 526" fill="none" stroke="#537589" stroke-width="2.5"/>
-  <polygon points="238,520 232,531 244,531" fill="#537589"/>
-  <path d="M 260 526 L 260 548" fill="none" stroke="#537589" stroke-width="2.5"/>
-  <polygon points="260,554 254,543 266,543" fill="#537589"/>
-  <text x="282" y="543" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">render / record</text>
+    <rect x="450" y="330" width="250" height="166" rx="15" class="shared-node"/>
+    <circle cx="480" cy="365" r="14" fill="#d8efeb"/>
+    <text x="480" y="370" text-anchor="middle" class="small" fill="#126e65" font-weight="800">2</text>
+    <text x="505" y="371" class="node-title">Supabase Auth</text>
+    <text x="474" y="410" class="node-copy">
+      <tspan x="474" dy="0">Authenticates the user</tspan>
+      <tspan x="474" dy="22">and issues a signed</tspan>
+      <tspan x="474" dy="22">user access token (JWT).</tspan>
+    </text>
 
-  <rect x="94" y="570" width="333" height="190" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <rect x="94" y="570" width="8" height="190" rx="4" fill="#4D7890"/>
-  <text x="120" y="610" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Dashboard UI</text>
-  <text x="120" y="643" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Forecasts · stock cover · expiry</text>
-  <text x="120" y="670" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Transfer and procurement proposals</text>
-  <text x="120" y="706" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Scenario controls and decision review</text>
-  <text x="120" y="733" fill="#A05224" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">All decisions are simulated</text>
+    <path d="M 700 412 H 763" class="shared-line"/>
+    <text x="731" y="389" text-anchor="middle" class="label">Bearer user JWT</text>
 
-  <rect x="500" y="230" width="1030" height="700" rx="22" fill="#EDF4F8" stroke="#8FA8B8" stroke-width="2"/>
-  <text x="530" y="276" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">HOSTED BACKEND</text>
-  <text x="1500" y="276" text-anchor="end" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Vercel · Python · FastAPI</text>
+    <rect x="770" y="330" width="360" height="166" rx="15" class="shared-node"/>
+    <circle cx="800" cy="365" r="14" fill="#d8efeb"/>
+    <text x="800" y="370" text-anchor="middle" class="small" fill="#126e65" font-weight="800">3</text>
+    <text x="825" y="371" class="node-title">FastAPI · shared API</text>
+    <text x="794" y="410" class="node-copy">
+      <tspan x="794" dy="0">Verifies JWT signature, issuer</tspan>
+      <tspan x="794" dy="22">and audience; checks the user</tspan>
+      <tspan x="794" dy="22">against the database allowlist.</tspan>
+    </text>
 
-  <rect x="535" y="325" width="250" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <text x="559" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Simulation API</text>
-  <text x="559" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">POST /api/simulate</text>
-  <text x="559" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Validates multiplier + actions</text>
-  <text x="559" y="450" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Replays submitted history</text>
-  <text x="559" y="481" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">No server-side session</text>
+    <path d="M 1130 412 H 1193" class="shared-line"/>
+    <text x="1161" y="389" text-anchor="middle" class="label">authorized read / write</text>
 
-  <rect x="810" y="325" width="300" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <text x="834" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Request simulation</text>
-  <text x="834" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">Temporary SQLite database</text>
-  <text x="834" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Seeded synthetic data:</text>
-  <text x="834" y="450" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Facilities · medicines</text>
-  <text x="834" y="475" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Demand · lots · routes</text>
-  <text x="834" y="500" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Open procurement orders</text>
-  <text x="834" y="530" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Discarded after response</text>
+    <rect x="1200" y="330" width="300" height="166" rx="15" class="shared-node"/>
+    <circle cx="1230" cy="365" r="14" fill="#d8efeb"/>
+    <text x="1230" y="370" text-anchor="middle" class="small" fill="#126e65" font-weight="800">4</text>
+    <text x="1255" y="371" class="node-title">Hosted Postgres</text>
+    <text x="1224" y="410" class="node-copy">
+      <tspan x="1224" dy="0">Canonical scenario state</tspan>
+      <tspan x="1224" dy="22">and append-only audit.</tspan>
+      <tspan x="1224" dy="22">Version check + row lock.</tspan>
+    </text>
 
-  <rect x="1135" y="325" width="360" height="230" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <text x="1159" y="362" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Demand forecasting</text>
-  <text x="1159" y="395" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">scikit-learn random forest</text>
-  <text x="1159" y="425" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Cached forecasts from synthetic demand</text>
-  <text x="1159" y="453" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Chronological 14-day holdout</text>
-  <text x="1159" y="478" fill="#657A88" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14">Forecast evaluation</text>
+    <path d="M 950 496 V 542" class="shared-line"/>
+    <rect x="770" y="548" width="730" height="102" rx="14" fill="#ffffff" stroke="#b9ddd7" stroke-width="1.5"/>
+    <text x="798" y="580" class="eyebrow" fill="#158277">SYNTHETIC DASHBOARD REBUILD</text>
+    <text x="798" y="610" class="node-copy">
+      <tspan x="798" dy="0">API replays canonical actions through the same simulator; each request uses disposable SQLite.</tspan>
+      <tspan x="798" dy="21">Scenario update and audit append are committed together after the version check.</tspan>
+    </text>
+    <rect x="100" y="548" width="620" height="102" rx="14" fill="#e4f3f0"/>
+    <text x="126" y="580" class="eyebrow" fill="#158277">STORAGE BOUNDARY</text>
+    <text x="126" y="610" class="node-copy">
+      <tspan x="126" dy="0">Hosted Postgres stores shared scenario history and audit records only.</tspan>
+      <tspan x="126" dy="21">It is not a live inventory system; access is disabled until configured.</tspan>
+    </text>
+  </g>
 
-  <path d="M 785 440 L 802 440" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="810,440 798,434 798,446" fill="#245B79"/>
-  <path d="M 1110 440 L 1127 440" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="1135,440 1123,434 1123,446" fill="#245B79"/>
+  <g>
+    <rect x="64" y="738" width="1472" height="360" rx="22" fill="#ffffff" stroke="#d9e2ec" stroke-width="1.5"/>
+    <text x="100" y="783" class="eyebrow" fill="#43627f">DEFAULT · GUEST SIMULATION</text>
+    <text x="100" y="814" class="section-note">No sign-in or shared database: the browser sends its own action history with each request.</text>
 
-  <path d="M 960 555 L 960 615" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="960,625 954,613 966,613" fill="#245B79"/>
-  <path d="M 1315 555 L 1315 615" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="1315,625 1309,613 1321,613" fill="#245B79"/>
+    <rect x="100" y="850" width="370" height="155" rx="15" class="node"/>
+    <text x="126" y="887" class="node-title">Browser · React + Vite</text>
+    <text x="126" y="925" class="node-copy">
+      <tspan x="126" dy="0">localStorage holds the demand</tspan>
+      <tspan x="126" dy="22">multiplier and ordered scenario /</tspan>
+      <tspan x="126" dy="22">transfer-decision history.</tspan>
+    </text>
 
-  <rect x="835" y="625" width="660" height="160" rx="16" fill="#FFFFFF" stroke="#6D91A5" stroke-width="2"/>
-  <rect x="835" y="600" width="8" height="160" rx="4" fill="#245B79"/>
-  <text x="862" y="659" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Supply planning</text>
-  <text x="862" y="689" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">FEFO stockout and expiry projections</text>
-  <text x="862" y="716" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Batch-level redistribution proposals + procurement needs</text>
-  <text x="862" y="743" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Lot, route, reserve, arrival, and need checks</text>
-  <text x="862" y="767" fill="#A05224" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">Approval is simulated and replayed; no live stock moves</text>
+    <path d="M 470 925 H 598" class="line"/>
+    <text x="534" y="899" text-anchor="middle" class="label">HTTPS · POST /api/simulate</text>
 
-  <path d="M 1165 785 L 1165 813" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="1165,821 1159,809 1171,809" fill="#245B79"/>
+    <rect x="605" y="850" width="400" height="155" rx="15" class="node"/>
+    <text x="631" y="887" class="node-title">FastAPI · stateless request</text>
+    <text x="631" y="925" class="node-copy">
+      <tspan x="631" dy="0">Validates and replays submitted</tspan>
+      <tspan x="631" dy="22">history; no server-side session</tspan>
+      <tspan x="631" dy="22">or durable guest state.</tspan>
+    </text>
 
-  <rect x="835" y="825" width="660" height="72" rx="16" fill="#E6F2F3" stroke="#4E8790" stroke-width="2"/>
-  <text x="862" y="855" fill="#142B3B" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700">Response to browser</text>
-  <text x="862" y="880" fill="#344F60" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15">Dashboard data + normalized replay state</text>
+    <path d="M 1005 925 H 1113" class="line"/>
+    <text x="1059" y="899" text-anchor="middle" class="label">rebuild per request</text>
 
-  <path d="M 427 425 L 535 425" fill="none" stroke="#245B79" stroke-width="3"/>
-  <polygon points="535,425 523,419 523,431" fill="#245B79"/>
-  <polygon points="427,425 439,419 439,431" fill="#245B79"/>
-  <text x="481" y="386" text-anchor="middle" fill="#245B79" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">HTTPS</text>
-  <text x="481" y="465" text-anchor="middle" fill="#496273" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12">same origin</text>
+    <rect x="1120" y="850" width="380" height="155" rx="15" class="node"/>
+    <text x="1146" y="887" class="node-title">Temporary SQLite</text>
+    <text x="1146" y="925" class="node-copy">
+      <tspan x="1146" dy="0">Seed synthetic facilities, lots,</tspan>
+      <tspan x="1146" dy="22">demand, routes and open orders;</tspan>
+      <tspan x="1146" dy="22">discard database after response.</tspan>
+    </text>
 
-  <path d="M 835 861 L 472 861 L 472 697 L 427 697" fill="none" stroke="#26736E" stroke-width="3"/>
-  <polygon points="427,697 439,691 439,703" fill="#26736E"/>
-  <rect x="550" y="846" width="257" height="29" rx="8" fill="#EDF4F8"/>
-  <text x="561" y="866" fill="#26736E" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Dashboard + normalized state</text>
+    <path d="M 806 1005 V 1042 H 286 V 1012" class="line"/>
+    <text x="546" y="1035" text-anchor="middle" class="label">dashboard data + normalized replay state returned to browser</text>
+  </g>
 
-  <rect x="68" y="958" width="1462" height="70" rx="16" fill="#142B3B"/>
-  <text x="96" y="1000" fill="#A7D6D2" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1">BOUNDARIES</text>
-  <text x="250" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No external services</text>
-  <circle cx="428" cy="994" r="3" fill="#A7D6D2"/>
-  <text x="448" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No durable shared database</text>
-  <circle cx="700" cy="994" r="3" fill="#A7D6D2"/>
-  <text x="720" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">Browser history is client-owned</text>
-  <circle cx="1000" cy="994" r="3" fill="#A7D6D2"/>
-  <text x="1020" y="1000" fill="#FFFFFF" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="16">No real stock movement</text>
+  <g>
+    <rect x="64" y="1124" width="1472" height="108" rx="18" fill="#eaf0f6"/>
+    <text x="96" y="1163" class="eyebrow" fill="#43627f">SHARED SYNTHETIC PLANNING ENGINE</text>
+    <text x="96" y="1195" class="node-copy">
+      <tspan x="96" dy="0">FEFO stockout / expiry projections constrain simulated proposals by lot, cold-chain compatibility, route capacity, reserve, arrival and need.</tspan>
+      <tspan x="96" dy="22">Cached random-forest forecasts use synthetic demand; evaluation is offline on a chronological 14-day holdout. No physical transfers.</tspan>
+    </text>
+  </g>
 </svg>
