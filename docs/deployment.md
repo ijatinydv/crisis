@@ -18,13 +18,13 @@ Do not configure an Output Directory. Vercel deploys the FastAPI application as 
 
 Vercel routes requests to the FastAPI app. `serve.py` serves API routes, static assets generated at `apps/web/dist`, and `index.html` for client-side routes. In `vercel.json`, the `serve.py` function config matches that custom entrypoint and `includeFiles` bundles `apps/web/dist/**`. No separate static project or API/SPA rewrites are needed. The same Vite app continues to use its `/api` proxy for local development.
 
-No API secret or external service credential is required by this replay-state deployment. The backend does require a same-origin `Origin` on mutation requests; Vercel's forwarded scheme is accounted for by the API.
+No API secret or external service credential is required for the guest replay-state deployment. Optional shared mode requires separately provisioned Supabase Auth and Postgres; see [shared-mode setup](shared-security.md). The backend does require a same-origin `Origin` on mutation requests; Vercel's forwarded scheme is accounted for by the API.
 
 ## API state and storage behavior
 
-The frontend sends simulation state to `POST /api/simulate`. The request contains a demand multiplier and an ordered action history; the response contains the computed dashboard and normalized state. Sending the empty/default state resets the demo. The backend validates the multiplier and action list, replays it against a newly seeded SQLite database, and discards that database after the response.
+The frontend sends simulation state to `POST /api/simulate`. The request contains a demand multiplier, a server-issued frozen origin date, and an ordered action history; the response contains the computed dashboard and normalized state. Sending the empty/default state resets the demo. The backend validates the multiplier and action list, replays it against a newly seeded SQLite database, and discards that database after the response.
 
-This state is browser-owned and replayable, not signed, encrypted, or stored in a server-side session. The API revalidates transfer actions but does not authenticate users or create a tamper-proof audit log. Vercel `/tmp` is temporary per-instance scratch storage, not persistent or shared storage. Do not rely on state surviving browser storage loss or being available on another device. The app uses synthetic data only and is not suitable for patient information or durable workflows.
+This state is browser-owned and replayable, not signed, encrypted, or stored in a server-side session. The guest API revalidates transfer actions but does not authenticate users or create a tamper-proof audit log. Shared mode uses separately authenticated, database-backed state when configured. Vercel `/tmp` is temporary per-instance scratch storage, not persistent or shared storage. Do not rely on state surviving browser storage loss or being available on another device. The app uses synthetic data only and is not suitable for patient information or durable workflows.
 
 ## Vercel documentation
 

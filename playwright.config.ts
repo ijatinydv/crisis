@@ -1,5 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
+// this enables isolated mock identity settings only for shared workspace tests
+const sharedE2eEnabled = process.env.E2E_SHARED_MODE === "1";
+
 export default defineConfig({
   testDir: "./tests/e2e",
   reporter: "list",
@@ -21,6 +24,10 @@ export default defineConfig({
       url: "http://127.0.0.1:5173",
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
+      env: {
+        VITE_SUPABASE_URL: sharedE2eEnabled ? "http://127.0.0.1:5173" : "",
+        VITE_SUPABASE_PUBLISHABLE_KEY: sharedE2eEnabled ? "e2e-publishable-key" : "",
+      },
     },
   ],
 });

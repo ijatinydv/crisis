@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import SharedWorkspace from './SharedWorkspace'
 
 // these fields define the quantities operators need to compare supply with need
 interface Summary {
@@ -31,7 +32,7 @@ interface Expiry {
 }
 
 // these fields describe a proposed movement between facilities
-interface Transfer {
+export interface Transfer {
   id: string
   medicine: string
   source: string
@@ -42,6 +43,24 @@ interface Transfer {
   expires_on: string
   status: string
   explanation: string
+}
+
+// this describes the shared route limits that shape each transfer proposal
+interface TransportRoute {
+  source: string
+  destination: string
+  arrival_days: number
+  cold_chain_available: boolean
+  capacity_units: number
+  committed_units: number
+  remaining_units: number
+  explanation: string
+}
+
+// this groups cold chain medicine requirements with route capacity snapshots
+interface TransportConstraints {
+  cold_chain_medicines: { id: string; name: string }[]
+  routes: TransportRoute[]
 }
 
 // these fields capture purchase needs when local redistribution is insufficient
@@ -63,18 +82,18 @@ interface ModelValidation {
 }
 
 // this response shape keeps the display aligned with the dashboard endpoint
-interface Dashboard {
+export interface Dashboard {
   as_of: string
   summary: Summary
   risks: Risk[]
   expiry: Expiry[]
   transfers: Transfer[]
+  transport_constraints: TransportConstraints
   procurement: Procurement[]
   model: { name: string; description: string; validation: ModelValidation }
 }
 
-// this pairs each dashboard snapshot with the state token required for later actions
-// this event log makes the demo reproducible from browser-owned requests
+// this records actions needed to reproduce the guest simulation
 type SimulationAction =
   | { action: 'scenario'; demand_multiplier: number }
   | { action: 'approve' | 'reject'; transfer_id: string }
@@ -83,7 +102,11 @@ type SimulationAction =
 interface SimulationState {
   demand_multiplier: number
   actions: SimulationAction[]
+  origin_date?: string
 }
+
+// this keeps the browser from submitting replay histories the api cannot accept
+const MAX_SIMULATION_ACTIONS = 100
 
 // this keeps each dashboard snapshot paired with its replayable state
 interface DashboardSession {
@@ -98,7 +121,11 @@ function readSessionState(): SimulationState {
     if (!stored) return { demand_multiplier: 1, actions: [] }
     const value = JSON.parse(stored) as Partial<SimulationState>
     if (typeof value.demand_multiplier !== 'number' || !Array.isArray(value.actions)) return { demand_multiplier: 1, actions: [] }
-    return { demand_multiplier: value.demand_multiplier, actions: value.actions }
+    return {
+      demand_multiplier: value.demand_multiplier,
+      actions: value.actions,
+      ...(typeof value.origin_date === 'string' ? { origin_date: value.origin_date } : {}),
+    }
   } catch {
     return { demand_multiplier: 1, actions: [] }
   }
@@ -110,6 +137,17 @@ function persistSessionState(state: SimulationState): void {
     window.localStorage.setItem('fieldnote.session-state', JSON.stringify(state))
   } catch {
     return
+  }
+}
+
+// this preserves api status and validation details for safe recovery choices
+class SimulationResponseError extends Error {
+  status: number
+
+  // this retains response status for recovery decisions
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
   }
 }
 
@@ -131,16 +169,24 @@ function label(value: string): string {
 
 // this retrieves the dashboard and reports malformed or unavailable responses
 async function getDashboard(): Promise<DashboardSession> {
+  const savedState = readSessionState()
+  if (savedState.actions.length > 0 && !savedState.origin_date) {
+    throw new SimulationResponseError(409, 'Saved demo actions do not include their original simulation date. Reset the demo to start a new session safely; the old decisions will not be replayed.')
+  }
   const response = await fetch('/api/simulate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(readSessionState()),
+    body: JSON.stringify(savedState),
   })
-  if (!response.ok) throw new Error(`Dashboard unavailable (${response.status})`)
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { detail?: unknown } | null
+    const detail = typeof payload?.detail === 'string' ? payload.detail : `Dashboard unavailable (${response.status})`
+    throw new SimulationResponseError(response.status, detail)
+  }
   return normalizeSession(await response.json())
 }
 
-// this validates the signed client session envelope before rendering dashboard data
+// this validates server dashboard and replay state before rendering it
 function normalizeSession(value: unknown): DashboardSession {
   if (!value || typeof value !== 'object') throw new Error('Dashboard response is invalid')
   const data = value as { dashboard?: unknown; state?: unknown }
@@ -151,14 +197,29 @@ function normalizeSession(value: unknown): DashboardSession {
   const state = data.state as Partial<SimulationState>
   if (!dashboard.summary || !dashboard.model) throw new Error('Dashboard response is incomplete')
   if (typeof state.demand_multiplier !== 'number' || !Array.isArray(state.actions)) throw new Error('Simulation state is invalid')
+  if (state.actions.length > 0 && typeof state.origin_date !== 'string') {
+    throw new SimulationResponseError(409, 'The server did not return the original simulation date for saved actions. Reset the demo to start a new session safely.')
+  }
   return {
-    state: { demand_multiplier: state.demand_multiplier, actions: state.actions },
+    state: {
+      demand_multiplier: state.demand_multiplier,
+      actions: state.actions,
+      ...(typeof state.origin_date === 'string' ? { origin_date: state.origin_date } : {}),
+    },
     dashboard: {
       as_of: typeof dashboard.as_of === 'string' ? dashboard.as_of : '',
       summary: dashboard.summary,
       risks: Array.isArray(dashboard.risks) ? dashboard.risks : [],
       expiry: Array.isArray(dashboard.expiry) ? dashboard.expiry : [],
       transfers: Array.isArray(dashboard.transfers) ? dashboard.transfers : [],
+      transport_constraints: {
+        cold_chain_medicines: Array.isArray(dashboard.transport_constraints?.cold_chain_medicines)
+          ? dashboard.transport_constraints.cold_chain_medicines
+          : [],
+        routes: Array.isArray(dashboard.transport_constraints?.routes)
+          ? dashboard.transport_constraints.routes
+          : [],
+      },
       procurement: Array.isArray(dashboard.procurement) ? dashboard.procurement : [],
       model: dashboard.model,
     },
@@ -167,6 +228,7 @@ function normalizeSession(value: unknown): DashboardSession {
 
 // this shows the current supply picture and keeps consequential actions reviewable
 export default function App() {
+  const [mode, setMode] = useState<'guest' | 'shared'>('guest')
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
   const [sessionState, setSessionState] = useState<SimulationState>(() => readSessionState())
   const [loading, setLoading] = useState(true)
@@ -175,8 +237,8 @@ export default function App() {
   const [busy, setBusy] = useState('')
   const [scenario, setScenario] = useState(1)
   const [notice, setNotice] = useState('')
+  const [conflictRequiresReset, setConflictRequiresReset] = useState(false)
 
-  // this refreshes the dashboard while preserving a usable retry state
   const refresh = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -185,14 +247,15 @@ export default function App() {
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
+      setConflictRequiresReset(false)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Unable to load the dashboard')
+      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
     } finally {
       setLoading(false)
     }
   }, [])
 
-  // this loads initial dashboard and health state when the console opens
   useEffect(() => {
     void refresh()
     fetch('/api/health')
@@ -200,36 +263,60 @@ export default function App() {
       .catch(() => setHealth('offline'))
   }, [refresh])
 
-  // this sends simulated actions through the documented api contract
+  // this posts a guest action and preserves api conflict details for recovery
   async function postAction(state: SimulationState): Promise<DashboardSession> {
     const response = await fetch('/api/simulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state),
     })
-    if (!response.ok) throw new Error(`Action could not be completed (${response.status})`)
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as { detail?: unknown } | null
+      const detail = typeof payload?.detail === 'string' ? payload.detail : `Action could not be completed (${response.status})`
+      throw new SimulationResponseError(response.status, detail)
+    }
     return normalizeSession(await response.json())
   }
 
   // this coordinates action feedback and replaces the view with server state
   async function runAction(key: string, action: SimulationAction | null, success?: string) {
+    if (action && sessionState.actions.length >= MAX_SIMULATION_ACTIONS) {
+      setError(`This demo has reached its ${MAX_SIMULATION_ACTIONS}-action limit. Reset demo data to start again.`)
+      setNotice('')
+      return
+    }
+    if (action && sessionState.actions.length > 0 && !sessionState.origin_date) {
+      setError('Saved demo actions are missing their original simulation date. Reset the demo to start a new session safely.')
+      setConflictRequiresReset(true)
+      setNotice('')
+      return
+    }
     setBusy(key)
     setError('')
     setNotice('')
     try {
       const nextState = action
-        ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action] }
+        ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action], origin_date: sessionState.origin_date }
         : { demand_multiplier: 1, actions: [] }
       const next = await postAction(nextState)
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
+      setConflictRequiresReset(false)
       setNotice(success ?? 'Dashboard updated')
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'The action could not be completed')
+      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
     } finally {
       setBusy('')
     }
+  }
+
+  // this starts a fresh server-seeded guest session only after explicit confirmation
+  async function resetDemo() {
+    if (!window.confirm('Reset the demo to its starting supply data? Saved simulated decisions will be cleared and a new simulation date will be issued.')) return
+    setScenario(1)
+    await runAction('reset', null, 'Demo reset to starting data.')
   }
 
   // this asks for explicit operator confirmation before simulated transfer changes
@@ -243,7 +330,6 @@ export default function App() {
     }
   }
 
-  // this keeps the navigation count limited to proposals that still need review
   const pendingTransfers = dashboard?.transfers.filter((transfer) => ['pending', 'proposed'].includes(transfer.status.toLowerCase())) ?? []
 
   return (
@@ -253,20 +339,25 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true">f</span>
           <span>fieldnote<span className="brand-dot">.</span></span>
         </a>
-        <nav aria-label="Main navigation" className="main-nav">
+        {mode === 'guest' && <nav aria-label="Main navigation" className="main-nav">
           <a className="nav-active" href="#overview">Overview</a>
           <a href="#transfers">Transfers <span className="nav-count">{pendingTransfers.length}</span></a>
           <a href="#procurement">Procurement</a>
-        </nav>
+        </nav>}
         <div className="topbar-meta">
-          <span className={`connection connection-${health}`} aria-live="polite"><span className="connection-dot" aria-hidden="true" />{health === 'checking' ? 'Connecting' : health === 'online' ? 'System live' : 'System offline'}</span>
+          <nav aria-label="Workspace mode" className="mode-switch">
+            <button aria-pressed={mode === 'guest'} onClick={() => setMode('guest')} type="button">Guest demo</button>
+            <button aria-pressed={mode === 'shared'} onClick={() => setMode('shared')} type="button">Shared mode</button>
+          </nav>
+          <span className={`connection connection-${health}`} aria-live="polite"><span className="connection-dot" aria-hidden="true" />{mode === 'shared' ? 'Shared mode' : health === 'checking' ? 'Connecting' : health === 'online' ? 'System live' : 'System offline'}</span>
           <span className="workspace-name">Regional health network</span>
           <button className="avatar" aria-label="RN profile">RN</button>
         </div>
       </header>
 
       <main id="overview" className="page">
-        <div className="notice-strip"><span className="notice-symbol" aria-hidden="true">i</span><span><strong>Simulation environment</strong> — data and all transfer actions are simulated, not connected to live inventory.</span></div>
+        {mode === 'shared' ? <SharedWorkspace /> : <>
+        <div className="notice-strip"><span className="notice-symbol" aria-hidden="true">i</span><span><strong>Guest demo — simulated and unauthenticated.</strong> Changes stay in this browser and do not update the shared scenario or live inventory.</span></div>
 
         <section className="page-heading" aria-labelledby="page-title">
           <div>
@@ -282,7 +373,7 @@ export default function App() {
           </div>
         </section>
 
-        {error && <div className="alert alert-error" role="alert"><span><strong>Could not update supply data.</strong> {error}</span><button onClick={() => void refresh()}>Try again</button></div>}
+        {error && <div className="alert alert-error" role="alert"><span><strong>Could not update supply data.</strong> {error}</span><button onClick={() => void refresh()}>Try again</button>{conflictRequiresReset && mode === 'guest' && <button onClick={() => void resetDemo()}>Reset demo and start a new session</button>}</div>}
         {notice && <div className="alert alert-success" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice('')}>Dismiss</button></div>}
 
         {loading && !dashboard ? <div className="loading-state" role="status"><span className="loader" />Loading the latest supply picture…</div> : dashboard ? <>
@@ -324,7 +415,7 @@ export default function App() {
               <div className="range-labels"><span>−20%</span><span>Baseline</span><span>+80%</span></div>
               <p id="scenario-hint" className="scenario-hint">Adjust the slider, then run a scenario to update the stockout outlook.</p>
               <button className="button button-light button-full" disabled={Boolean(busy)} onClick={() => void runAction('scenario', { action: 'scenario', demand_multiplier: scenario }, `Demand scenario at ${scenario.toFixed(1)}× applied.`)}>{busy === 'scenario' ? 'Running scenario…' : 'Run demand scenario'} <span aria-hidden="true">→</span></button>
-              <button className="reset-button" disabled={Boolean(busy)} onClick={() => { if (window.confirm('Reset the demo to its starting supply data?')) { setScenario(1); void runAction('reset', null, 'Demo reset to starting data.') } }}>Reset demo data</button>
+              <button className="reset-button" disabled={Boolean(busy)} onClick={() => void resetDemo()}>Reset demo data</button>
             </aside>
           </section>
 
@@ -333,12 +424,24 @@ export default function App() {
               <div className="panel-heading compact-heading"><div><p className="eyebrow">REDISTRIBUTION</p><h2 id="transfers-title">Transfer proposals <span className="heading-count">{pendingTransfers.length}</span></h2></div><span className="panel-aside">Reviewed before action</span></div>
               <div className="transfer-list">{dashboard.transfers.map((transfer) => {
                 const pending = ['pending', 'proposed'].includes(transfer.status.toLowerCase())
+                const route = dashboard.transport_constraints.routes.find(
+                  (candidate) => candidate.source === transfer.source && candidate.destination === transfer.destination,
+                )
+                const coldChainRequired = dashboard.transport_constraints.cold_chain_medicines.some(
+                  (medicine) => medicine.name === transfer.medicine,
+                )
                 return <article className="transfer-card" key={transfer.id}>
                   <div className="transfer-main">
                     <div className="transfer-route"><span>{transfer.source}</span><span aria-label="to" className="route-arrow">→</span><strong>{transfer.destination}</strong></div>
                     <div className="transfer-item">{transfer.medicine} <span>·</span> {number(transfer.quantity)} units</div>
                     <p className="transfer-explanation">{transfer.explanation}</p>
                     <div className="transfer-meta"><span>Arrives in <strong>{transfer.arrival_days} days</strong></span><span>Lot {transfer.lot}</span><span>Expires {date(transfer.expires_on)}</span></div>
+                    <div className="transfer-constraints" role="group" aria-label={`Transport constraints for ${transfer.medicine} to ${transfer.destination}`}>
+                      <strong>Transport constraints</strong>
+                      <span>Cold-chain requirement: {coldChainRequired ? 'Required' : 'Not required'}</span>
+                      <span>Route cold-chain capability: {route ? route.cold_chain_available ? 'Available' : 'Unavailable' : 'Unavailable'}</span>
+                      {route && <span>Capacity remaining after pending and in-transit reservations: {number(route.remaining_units)} of {number(route.capacity_units)} units ({number(route.committed_units)} committed).</span>}
+                    </div>
                   </div>
                   <div className="transfer-action">
                     {pending ? <><button className="button button-approve" onClick={() => confirmTransfer(transfer, 'approve')} disabled={Boolean(busy)} aria-label={`Approve transfer of ${transfer.medicine} to ${transfer.destination}`}>{busy === `approve-${transfer.id}` ? 'Saving…' : 'Approve'}</button><button className="reject-button" onClick={() => confirmTransfer(transfer, 'reject')} disabled={Boolean(busy)} aria-label={`Reject transfer of ${transfer.medicine} to ${transfer.destination}`}>{busy === `reject-${transfer.id}` ? 'Saving…' : 'Reject'}</button></> : <span className={`priority priority-${transfer.status.toLowerCase()}`}><span className="priority-dot" />{label(transfer.status)}</span>}
@@ -374,6 +477,7 @@ export default function App() {
         </> : <section className="unavailable" aria-labelledby="unavailable-title"><div className="unavailable-mark" aria-hidden="true">!</div><h2 id="unavailable-title">Your supply picture is not available yet</h2><p>We couldn't connect to the dashboard service. Check that the API is running, then try again.</p><button className="button button-primary" onClick={() => void refresh()}>Retry connection</button></section>}
 
         <footer className="footer"><span>FIELDNOTE <span className="footer-dot">/</span> MEDICINE SUPPLY INTELLIGENCE</span><span>For planning support · Always verify with local teams</span></footer>
+        </>}
       </main>
     </div>
   )
