@@ -85,6 +85,9 @@ interface SimulationState {
   actions: SimulationAction[]
 }
 
+// this keeps the browser from submitting replay histories the api cannot accept
+const MAX_SIMULATION_ACTIONS = 100
+
 // this keeps each dashboard snapshot paired with its replayable state
 interface DashboardSession {
   dashboard: Dashboard
@@ -213,6 +216,11 @@ export default function App() {
 
   // this coordinates action feedback and replaces the view with server state
   async function runAction(key: string, action: SimulationAction | null, success?: string) {
+    if (action && sessionState.actions.length >= MAX_SIMULATION_ACTIONS) {
+      setError(`This demo has reached its ${MAX_SIMULATION_ACTIONS}-action limit. Reset demo data to start again.`)
+      setNotice('')
+      return
+    }
     setBusy(key)
     setError('')
     setNotice('')
