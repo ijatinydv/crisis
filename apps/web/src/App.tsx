@@ -1,172 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import SharedWorkspace from './SharedWorkspace'
-
-// these fields define the quantities operators need to compare supply with need
-interface Summary {
-  facilities: number
-  medicines: number
-  critical: number
-  expiring_units: number
-}
-
-// these fields explain which locations face the nearest stockout
-interface Risk {
-  id: string
-  facility: string
-  medicine: string
-  stock: number
-  daily_demand: number
-  days_left: number
-  stockout_date: string
-  status: string
-  explanation: string
-}
-
-// this pairs every generated historical quantity with the calendar day it represents
-interface ConsumptionObservation {
-  date: string
-  quantity: number
-}
-
-// this distinguishes synthetic historical records from the current demand estimate
-interface ConsumptionHistory {
-  id: string
-  facility: string
-  medicine: string
-  daily_demand: number
-  observations: ConsumptionObservation[]
-}
-
-// these fields identify lots that may expire before they are used
-interface Expiry {
-  facility: string
-  medicine: string
-  lot: string
-  expires_on: string
-  at_risk: number
-}
-
-// these fields describe a proposed movement between facilities
-export interface Transfer {
-  id: string
-  medicine: string
-  source: string
-  destination: string
-  quantity: number
-  arrival_days: number
-  lot: string
-  expires_on: string
-  status: string
-  explanation: string
-}
-
-// this describes the shared route limits that shape each transfer proposal
-interface TransportRoute {
-  source: string
-  destination: string
-  arrival_days: number
-  cold_chain_available: boolean
-  capacity_units: number
-  committed_units: number
-  remaining_units: number
-  explanation: string
-}
-
-// this groups cold chain medicine requirements with route capacity snapshots
-interface TransportConstraints {
-  cold_chain_medicines: { id: string; name: string }[]
-  routes: TransportRoute[]
-}
-
-// these fields capture purchase needs when local redistribution is insufficient
-interface Procurement {
-  facility: string
-  medicine: string
-  quantity: number
-  lead_days: number
-  explanation: string
-}
-
-// these diagnostics make model quality and its limitations visible to operators
-interface ModelValidation {
-  method: string
-  observations: number
-  mae: number
-  training_mean_baseline_mae: number
-  limitations: string
-}
-
-// this response shape keeps the display aligned with the dashboard endpoint
-export interface Dashboard {
-  as_of: string
-  summary: Summary
-  risks: Risk[]
-  expiry: Expiry[]
-  transfers: Transfer[]
-  transport_constraints: TransportConstraints
-  procurement: Procurement[]
-  model: { name: string; description: string; validation: ModelValidation }
-  // this stays optional so dashboards from older api versions remain usable
-  consumption_history?: ConsumptionHistory[]
-}
-
-// this records actions needed to reproduce the guest simulation
-type SimulationAction =
-  | { action: 'scenario'; demand_multiplier: number }
-  | { action: 'approve' | 'reject'; transfer_id: string }
-
-// this state is replayed from seeded data for every simulation request
-interface SimulationState {
-  demand_multiplier: number
-  actions: SimulationAction[]
-  origin_date?: string
-}
-
-// this keeps the browser from submitting replay histories the api cannot accept
-const MAX_SIMULATION_ACTIONS = 100
-
-// this keeps each dashboard snapshot paired with its replayable state
-interface DashboardSession {
-  dashboard: Dashboard
-  state: SimulationState
-}
-
-// this reads saved replay history so browser reloads resume the same simulation
-function readSessionState(): SimulationState {
-  try {
-    const stored = window.localStorage.getItem('fieldnote.session-state')
-    if (!stored) return { demand_multiplier: 1, actions: [] }
-    const value = JSON.parse(stored) as Partial<SimulationState>
-    if (typeof value.demand_multiplier !== 'number' || !Array.isArray(value.actions)) return { demand_multiplier: 1, actions: [] }
-    return {
-      demand_multiplier: value.demand_multiplier,
-      actions: value.actions,
-      ...(typeof value.origin_date === 'string' ? { origin_date: value.origin_date } : {}),
-    }
-  } catch {
-    return { demand_multiplier: 1, actions: [] }
-  }
-}
-
-// this persists replayable actions only after the server accepts and returns them
-function persistSessionState(state: SimulationState): void {
-  try {
-    window.localStorage.setItem('fieldnote.session-state', JSON.stringify(state))
-  } catch {
-    return
-  }
-}
-
-// this preserves api status and validation details for safe recovery choices
-class SimulationResponseError extends Error {
-  status: number
-
-  // this retains response status for recovery decisions
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
+import {
+  getDashboard,
+  MAX_SIMULATION_ACTIONS,
+  persistSessionState,
+  SimulationResponseError,
+  submitSimulation,
+  type Dashboard,
+  type SimulationAction,
+  type SimulationState,
+  type Transfer,
+} from './guestSession'
+// this preserves dashboard type imports used by the shared workspace
+export type { Dashboard, Transfer } from './guestSession'
 
 // this returns quantities in a readable local format without hiding their units
 function number(value: number): string {
@@ -184,109 +30,11 @@ function label(value: string): string {
   return value.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-// this drops malformed history records while keeping older responses safe to display
-function normalizeConsumptionHistory(value: unknown): ConsumptionHistory[] {
-  if (!Array.isArray(value)) return []
-  return value.flatMap((entry): ConsumptionHistory[] => {
-    if (!entry || typeof entry !== 'object') return []
-    const series = entry as Partial<ConsumptionHistory>
-    if (
-      typeof series.id !== 'string' ||
-      typeof series.facility !== 'string' ||
-      typeof series.medicine !== 'string' ||
-      typeof series.daily_demand !== 'number' ||
-      !Number.isFinite(series.daily_demand) ||
-      series.daily_demand < 0
-    ) return []
-    const observations = Array.isArray(series.observations)
-      ? series.observations.flatMap((item): ConsumptionObservation[] => {
-        if (!item || typeof item !== 'object') return []
-        const observation = item as Partial<ConsumptionObservation>
-        if (
-          typeof observation.date !== 'string' ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(observation.date) ||
-          typeof observation.quantity !== 'number' ||
-          !Number.isFinite(observation.quantity) ||
-          observation.quantity < 0
-        ) return []
-        return [{ date: observation.date, quantity: observation.quantity }]
-      }).sort((left, right) => left.date.localeCompare(right.date))
-      : []
-    return [{
-      id: series.id,
-      facility: series.facility,
-      medicine: series.medicine,
-      daily_demand: series.daily_demand,
-      observations,
-    }]
-  })
-}
-
-// this retrieves the dashboard and reports malformed or unavailable responses
-async function getDashboard(): Promise<DashboardSession> {
-  const savedState = readSessionState()
-  if (savedState.actions.length > 0 && !savedState.origin_date) {
-    throw new SimulationResponseError(409, 'Saved demo actions do not include their original simulation date. Reset the demo to start a new session safely; the old decisions will not be replayed.')
-  }
-  const response = await fetch('/api/simulate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(savedState),
-  })
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null) as { detail?: unknown } | null
-    const detail = typeof payload?.detail === 'string' ? payload.detail : `Dashboard unavailable (${response.status})`
-    throw new SimulationResponseError(response.status, detail)
-  }
-  return normalizeSession(await response.json())
-}
-
-// this validates server dashboard and replay state before rendering it
-function normalizeSession(value: unknown): DashboardSession {
-  if (!value || typeof value !== 'object') throw new Error('Dashboard response is invalid')
-  const data = value as { dashboard?: unknown; state?: unknown }
-  if (!data.state || typeof data.state !== 'object' || !data.dashboard || typeof data.dashboard !== 'object') {
-    throw new Error('Dashboard session is incomplete')
-  }
-  const dashboard = data.dashboard as Partial<Dashboard>
-  const state = data.state as Partial<SimulationState>
-  if (!dashboard.summary || !dashboard.model) throw new Error('Dashboard response is incomplete')
-  if (typeof state.demand_multiplier !== 'number' || !Array.isArray(state.actions)) throw new Error('Simulation state is invalid')
-  if (state.actions.length > 0 && typeof state.origin_date !== 'string') {
-    throw new SimulationResponseError(409, 'The server did not return the original simulation date for saved actions. Reset the demo to start a new session safely.')
-  }
-  return {
-    state: {
-      demand_multiplier: state.demand_multiplier,
-      actions: state.actions,
-      ...(typeof state.origin_date === 'string' ? { origin_date: state.origin_date } : {}),
-    },
-    dashboard: {
-      as_of: typeof dashboard.as_of === 'string' ? dashboard.as_of : '',
-      summary: dashboard.summary,
-      risks: Array.isArray(dashboard.risks) ? dashboard.risks : [],
-      expiry: Array.isArray(dashboard.expiry) ? dashboard.expiry : [],
-      transfers: Array.isArray(dashboard.transfers) ? dashboard.transfers : [],
-      transport_constraints: {
-        cold_chain_medicines: Array.isArray(dashboard.transport_constraints?.cold_chain_medicines)
-          ? dashboard.transport_constraints.cold_chain_medicines
-          : [],
-        routes: Array.isArray(dashboard.transport_constraints?.routes)
-          ? dashboard.transport_constraints.routes
-          : [],
-      },
-      procurement: Array.isArray(dashboard.procurement) ? dashboard.procurement : [],
-      model: dashboard.model,
-      consumption_history: normalizeConsumptionHistory(dashboard.consumption_history),
-    },
-  }
-}
-
 // this shows the current supply picture and keeps consequential actions reviewable
 export default function App() {
   const [mode, setMode] = useState<'guest' | 'shared'>('guest')
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
-  const [sessionState, setSessionState] = useState<SimulationState>(() => readSessionState())
+  const [sessionState, setSessionState] = useState<SimulationState>(() => ({ demand_multiplier: 1, actions: [] }))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [health, setHealth] = useState<'checking' | 'online' | 'offline'>('checking')
@@ -295,6 +43,7 @@ export default function App() {
   const [selectedConsumptionId, setSelectedConsumptionId] = useState('')
   const [notice, setNotice] = useState('')
   const [conflictRequiresReset, setConflictRequiresReset] = useState(false)
+  const [savedStateRequiresReset, setSavedStateRequiresReset] = useState(false)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -305,9 +54,12 @@ export default function App() {
       setSessionState(next.state)
       setDashboard(next.dashboard)
       setConflictRequiresReset(false)
+      setSavedStateRequiresReset(false)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Unable to load the dashboard')
-      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
+      const requiresReset = issue instanceof SimulationResponseError && issue.status === 409
+      setConflictRequiresReset(requiresReset)
+      setSavedStateRequiresReset(requiresReset)
     } finally {
       setLoading(false)
     }
@@ -320,23 +72,13 @@ export default function App() {
       .catch(() => setHealth('offline'))
   }, [refresh])
 
-  // this posts a guest action and preserves api conflict details for recovery
-  async function postAction(state: SimulationState): Promise<DashboardSession> {
-    const response = await fetch('/api/simulate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(state),
-    })
-    if (!response.ok) {
-      const payload = await response.json().catch(() => null) as { detail?: unknown } | null
-      const detail = typeof payload?.detail === 'string' ? payload.detail : `Action could not be completed (${response.status})`
-      throw new SimulationResponseError(response.status, detail)
-    }
-    return normalizeSession(await response.json())
-  }
-
   // this coordinates action feedback and replaces the view with server state
   async function runAction(key: string, action: SimulationAction | null, success?: string) {
+    if (action && savedStateRequiresReset) {
+      setError('Saved demo state must be explicitly reset before running another action.')
+      setNotice('')
+      return
+    }
     if (action && sessionState.actions.length >= MAX_SIMULATION_ACTIONS) {
       setError(`This demo has reached its ${MAX_SIMULATION_ACTIONS}-action limit. Reset demo data to start again.`)
       setNotice('')
@@ -355,15 +97,18 @@ export default function App() {
       const nextState = action
         ? { demand_multiplier: action.action === 'scenario' ? action.demand_multiplier : sessionState.demand_multiplier, actions: [...sessionState.actions, action], origin_date: sessionState.origin_date }
         : { demand_multiplier: 1, actions: [] }
-      const next = await postAction(nextState)
+      const next = await submitSimulation(nextState, 'Action could not be completed')
       persistSessionState(next.state)
       setSessionState(next.state)
       setDashboard(next.dashboard)
       setConflictRequiresReset(false)
+      setSavedStateRequiresReset(false)
       setNotice(success ?? 'Dashboard updated')
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'The action could not be completed')
-      setConflictRequiresReset(issue instanceof SimulationResponseError && issue.status === 409)
+      const requiresReset = issue instanceof SimulationResponseError && issue.status === 409
+      setConflictRequiresReset(requiresReset)
+      setSavedStateRequiresReset(requiresReset)
     } finally {
       setBusy('')
     }
@@ -420,7 +165,7 @@ export default function App() {
           </nav>
           <span className={`connection connection-${health}`} aria-live="polite"><span className="connection-dot" aria-hidden="true" />{mode === 'shared' ? 'Shared mode' : health === 'checking' ? 'Connecting' : health === 'online' ? 'System live' : 'System offline'}</span>
           <span className="workspace-name">Regional health network</span>
-          <button className="avatar" aria-label="RN profile">RN</button>
+          <span className="avatar" aria-hidden="true">RN</span>
         </div>
       </header>
 
@@ -466,8 +211,8 @@ export default function App() {
                     <td><strong>{risk.facility}</strong><span className="cell-sub">{risk.medicine}</span><span className="risk-explanation">{risk.explanation}</span></td>
                     <td>{number(risk.stock)}<span className="cell-sub">units</span></td>
                     <td>{number(risk.daily_demand)}<span className="cell-sub">units / day</span></td>
-                    <td><span className={`cover-badge ${risk.days_left <= 3 ? 'cover-critical' : risk.days_left <= 7 ? 'cover-warning' : ''}`}>{risk.days_left} days</span></td>
-                    <td>{date(risk.stockout_date)}</td>
+                    <td><span className={`cover-badge ${risk.days_left !== null && risk.days_left <= 3 ? 'cover-critical' : risk.days_left !== null && risk.days_left <= 7 ? 'cover-warning' : ''}`}>{risk.days_left === null ? 'Not projected' : `${risk.days_left} days`}</span></td>
+                    <td>{risk.stockout_date === null ? 'Not projected' : date(risk.stockout_date)}</td>
                     <td><span className={`priority priority-${risk.status.toLowerCase()}`}><span className="priority-dot" />{label(risk.status)}</span></td>
                   </tr>)}</tbody>
                 </table>
@@ -551,7 +296,7 @@ export default function App() {
               </div>
               {selectedConsumption.observations.length > 0 && <details className="consumption-details">
                 <summary>View historical values in a table</summary>
-                <div className="consumption-table-wrap">
+                <div className="consumption-table-wrap" role="region" aria-label="Scrollable historical consumption values" tabIndex={0}>
                   <table aria-label="Historical consumption values">
                     <thead><tr><th scope="col">Date</th><th scope="col">Historical quantity (units per day)</th></tr></thead>
                     <tbody>{selectedConsumption.observations.map((observation) => <tr key={observation.date}>
@@ -609,7 +354,7 @@ export default function App() {
           <section className="bottom-grid">
             <article className="panel procurement-panel" id="procurement" aria-labelledby="procurement-title">
               <div className="panel-heading compact-heading"><div><p className="eyebrow">FILLING THE GAPS</p><h2 id="procurement-title">Procurement needs</h2></div><a className="text-link" href="#overview">Based on current outlook <span aria-hidden="true">↗</span></a></div>
-              <div className="procurement-table-wrap"><table className="procurement-table"><thead><tr><th scope="col">FACILITY</th><th scope="col">MEDICINE</th><th scope="col">SUGGESTED QTY</th><th scope="col">LEAD TIME</th><th scope="col">REASON</th></tr></thead><tbody>{dashboard.procurement.map((need, index) => <tr key={`${need.facility}-${need.medicine}-${index}`}><td><strong>{need.facility}</strong></td><td>{need.medicine}</td><td>{number(need.quantity)} units</td><td>{need.lead_days} days</td><td className="reason-cell">{need.explanation}</td></tr>)}</tbody></table></div>
+              <div className="procurement-table-wrap" role="region" aria-label="Procurement recommendations table" tabIndex={0}><table className="procurement-table"><thead><tr><th scope="col">FACILITY</th><th scope="col">MEDICINE</th><th scope="col">SUGGESTED QTY</th><th scope="col">LEAD TIME</th><th scope="col">REASON</th></tr></thead><tbody>{dashboard.procurement.map((need, index) => <tr key={`${need.facility}-${need.medicine}-${index}`}><td><strong>{need.facility}</strong></td><td>{need.medicine}</td><td>{number(need.quantity)} units</td><td>{need.lead_days} days</td><td className="reason-cell">{need.explanation}</td></tr>)}</tbody></table></div>
               {dashboard.procurement.length === 0 && <p className="empty-state">No additional procurement needs identified.</p>}
             </article>
             <aside className="model-card" aria-label="Forecast model information">

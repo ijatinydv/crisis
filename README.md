@@ -69,6 +69,7 @@ Open <http://localhost:5173>. For a built, single-origin preview instead, run `.
 After the development setup has created `.venv`, run:
 
 ```sh
+.venv/bin/python -m ruff check apps/api
 .venv/bin/python -m pytest -q apps/api
 npm ci
 npx playwright install chromium
@@ -78,7 +79,7 @@ E2E_SHARED_MODE=1 PATH="$PWD/.venv/bin:$PATH" npm run test:e2e -- tests/e2e/shar
 npm --prefix apps/web run build
 ```
 
-API tests cover replay/state validation, same-origin mutation checks, transfer and expiry rules, projections, forecast behavior, and the Vercel model requirement. Playwright exercises the operator flow at a mobile viewport and runs axe checks tagged for WCAG 2/2.1 A/AA. Shared Postgres integration tests run in CI against a disposable database; without its local test URL they are skipped. These automated checks are not a full security review or an accessibility certification.
+CI runs Python correctness linting, the strict TypeScript build, API tests, and guest and shared-mode browser checks. API tests cover replay/state validation, same-origin mutation checks, transfer and expiry rules, projections, forecast behavior, and the Vercel model requirement. Playwright exercises the operator flow at a mobile viewport and runs axe checks tagged for WCAG 2.0/2.1 A/AA and 2.2 AA. Shared Postgres integration tests run in CI against a disposable database; without its local test URL they are skipped. These automated checks are not a full security review or an accessibility certification.
 
 ## Deploy to Vercel
 
@@ -87,7 +88,9 @@ Import this repository into Vercel with the repository root as the project root 
 ## Repository map
 
 - `apps/web` — React/TypeScript interface and Vite configuration.
+- `apps/web/src/guestSession.ts` — guest replay-state and API response validation at the UI boundary.
 - `apps/api` — FastAPI routes, synthetic data, forecasting, simulation, and API tests.
+- `apps/api/simulation_models.py` — bounded, validated guest replay request models.
 - `tests/e2e` — Playwright browser workflow and automated accessibility checks.
 - `docs` — architecture, safety boundaries, and Vercel deployment notes.
 - `serve.py`, `vercel.json` — single-origin serving and deployment configuration.
