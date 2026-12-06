@@ -1,0 +1,476 @@
+// these fields define the quantities operators need to compare supply with need
+interface Summary {
+  facilities: number
+  medicines: number
+  critical: number
+  expiring_units: number
+}
+
+// these fields explain which locations face the nearest stockout
+interface Risk {
+  id: string
+  facility: string
+  medicine: string
+  stock: number
+  daily_demand: number
+  days_left: number
+  stockout_date: string
+  status: string
+  explanation: string
+}
+
+// this pairs every generated historical quantity with the calendar day it represents
+interface ConsumptionObservation {
+  date: string
+  quantity: number
+}
+
+// this distinguishes synthetic historical records from the current demand estimate
+interface ConsumptionHistory {
+  id: string
+  facility: string
+  medicine: string
+  daily_demand: number
+  observations: ConsumptionObservation[]
+}
+
+// these fields identify lots that may expire before they are used
+interface Expiry {
+  facility: string
+  medicine: string
+  lot: string
+  expires_on: string
+  at_risk: number
+}
+
+// these fields describe a proposed movement between facilities
+export interface Transfer {
+  id: string
+  medicine: string
+  source: string
+  destination: string
+  quantity: number
+  arrival_days: number
+  lot: string
+  expires_on: string
+  status: string
+  explanation: string
+}
+
+// this describes the shared route limits that shape each transfer proposal
+interface TransportRoute {
+  source: string
+  destination: string
+  arrival_days: number
+  cold_chain_available: boolean
+  capacity_units: number
+  committed_units: number
+  remaining_units: number
+  explanation: string
+}
+
+// this groups cold chain medicine requirements with route capacity snapshots
+interface TransportConstraints {
+  cold_chain_medicines: { id: string; name: string }[]
+  routes: TransportRoute[]
+}
+
+// these fields capture purchase needs when local redistribution is insufficient
+interface Procurement {
+  facility: string
+  medicine: string
+  quantity: number
+  lead_days: number
+  explanation: string
+}
+
+// these diagnostics make model quality and its limitations visible to operators
+interface ModelValidation {
+  method: string
+  observations: number
+  mae: number
+  training_mean_baseline_mae: number
+  limitations: string
+}
+
+// this response shape keeps the display aligned with the dashboard endpoint
+export interface Dashboard {
+  as_of: string
+  summary: Summary
+  risks: Risk[]
+  expiry: Expiry[]
+  transfers: Transfer[]
+  transport_constraints: TransportConstraints
+  procurement: Procurement[]
+  model: { name: string; description: string; validation: ModelValidation }
+  // this stays optional so dashboards from older api versions remain usable
+  consumption_history?: ConsumptionHistory[]
+}
+
+// this records actions needed to reproduce the guest simulation
+export type SimulationAction =
+  | { action: 'scenario'; demand_multiplier: number }
+  | { action: 'approve' | 'reject'; transfer_id: string }
+
+// this state is replayed from seeded data for every simulation request
+export interface SimulationState {
+  demand_multiplier: number
+  actions: SimulationAction[]
+  origin_date?: string
+}
+
+// this keeps the browser from submitting replay histories the api cannot accept
+export const MAX_SIMULATION_ACTIONS = 100
+
+// this keeps each dashboard snapshot paired with its replayable state
+export interface DashboardSession {
+  dashboard: Dashboard
+  state: SimulationState
+}
+
+// this provides one safe shape whenever browser storage cannot be trusted
+function emptySimulationState(): SimulationState {
+  return { demand_multiplier: 1, actions: [] }
+}
+
+// this identifies plain objects before any nested server or storage fields are read
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// this rejects invalid numeric values before they reach charts or formatted metrics
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+// this accepts only the action variants the guest api can replay
+function isSimulationAction(value: unknown): value is SimulationAction {
+  if (!isRecord(value)) return false
+  if (value.action === 'scenario') return isNonNegativeNumber(value.demand_multiplier)
+  return (value.action === 'approve' || value.action === 'reject') && typeof value.transfer_id === 'string'
+}
+
+// this prevents malformed action arrays from being replayed from persisted state
+function isSimulationActionList(value: unknown): value is SimulationAction[] {
+  return Array.isArray(value) && value.every(isSimulationAction)
+}
+
+// this reads saved replay history so browser reloads resume only valid guest state
+export function readSessionState(): SimulationState {
+  try {
+    const stored = window.localStorage.getItem('fieldnote.session-state')
+    if (!stored) return emptySimulationState()
+    const value: unknown = JSON.parse(stored)
+    if (!isRecord(value) || !isNonNegativeNumber(value.demand_multiplier) || !isSimulationActionList(value.actions)) {
+      return emptySimulationState()
+    }
+    return {
+      demand_multiplier: value.demand_multiplier,
+      actions: value.actions,
+      ...(typeof value.origin_date === 'string' ? { origin_date: value.origin_date } : {}),
+    }
+  } catch {
+    return emptySimulationState()
+  }
+}
+
+// this persists replayable actions only after the server accepts and returns them
+export function persistSessionState(state: SimulationState): void {
+  try {
+    window.localStorage.setItem('fieldnote.session-state', JSON.stringify(state))
+  } catch {
+    return
+  }
+}
+
+// this preserves api status and validation details for safe recovery choices
+export class SimulationResponseError extends Error {
+  status: number
+
+  // this retains response status for recovery decisions
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+// this converts one structurally valid history response into displayable records
+function normalizeConsumptionSeries(entry: unknown): ConsumptionHistory | null {
+  if (!isRecord(entry)) return null
+  if (
+    typeof entry.id !== 'string' ||
+    typeof entry.facility !== 'string' ||
+    typeof entry.medicine !== 'string' ||
+    !isNonNegativeNumber(entry.daily_demand)
+  ) return null
+  const observations = Array.isArray(entry.observations)
+    ? entry.observations.flatMap((item): ConsumptionObservation[] => {
+      if (!isRecord(item)) return []
+      if (
+        typeof item.date !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(item.date) ||
+        !isNonNegativeNumber(item.quantity)
+      ) return []
+      return [{ date: item.date, quantity: item.quantity }]
+    })
+    : []
+  return {
+    id: entry.id,
+    facility: entry.facility,
+    medicine: entry.medicine,
+    daily_demand: entry.daily_demand,
+    observations: observations.sort((left, right) => left.date.localeCompare(right.date)),
+  }
+}
+
+// this drops malformed history records while keeping older responses safe to display
+function normalizeConsumptionHistory(value: unknown): ConsumptionHistory[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const series = normalizeConsumptionSeries(entry)
+    return series ? [series] : []
+  })
+}
+
+// this converts summary totals into finite nonnegative values before rendering
+function normalizeSummary(value: unknown): Summary | null {
+  if (!isRecord(value)) return null
+  if (
+    !isNonNegativeNumber(value.facilities) ||
+    !isNonNegativeNumber(value.medicines) ||
+    !isNonNegativeNumber(value.critical) ||
+    !isNonNegativeNumber(value.expiring_units)
+  ) return null
+  return {
+    facilities: value.facilities,
+    medicines: value.medicines,
+    critical: value.critical,
+    expiring_units: value.expiring_units,
+  }
+}
+
+// this keeps malformed risk rows out of the dashboard tables
+function normalizeRisk(value: unknown): Risk | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.facility !== 'string' ||
+    typeof value.medicine !== 'string' ||
+    !isNonNegativeNumber(value.stock) ||
+    !isNonNegativeNumber(value.daily_demand) ||
+    !isNonNegativeNumber(value.days_left) ||
+    typeof value.stockout_date !== 'string' ||
+    typeof value.status !== 'string' ||
+    typeof value.explanation !== 'string'
+  ) return null
+  return {
+    id: value.id,
+    facility: value.facility,
+    medicine: value.medicine,
+    stock: value.stock,
+    daily_demand: value.daily_demand,
+    days_left: value.days_left,
+    stockout_date: value.stockout_date,
+    status: value.status,
+    explanation: value.explanation,
+  }
+}
+
+// this keeps malformed expiry rows out of the dashboard tables
+function normalizeExpiry(value: unknown): Expiry | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.facility !== 'string' ||
+    typeof value.medicine !== 'string' ||
+    typeof value.lot !== 'string' ||
+    typeof value.expires_on !== 'string' ||
+    !isNonNegativeNumber(value.at_risk)
+  ) return null
+  return {
+    facility: value.facility,
+    medicine: value.medicine,
+    lot: value.lot,
+    expires_on: value.expires_on,
+    at_risk: value.at_risk,
+  }
+}
+
+// this keeps malformed transfer rows from breaking simulated action controls
+function normalizeTransfer(value: unknown): Transfer | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.medicine !== 'string' ||
+    typeof value.source !== 'string' ||
+    typeof value.destination !== 'string' ||
+    !isNonNegativeNumber(value.quantity) ||
+    !isNonNegativeNumber(value.arrival_days) ||
+    typeof value.lot !== 'string' ||
+    typeof value.expires_on !== 'string' ||
+    typeof value.status !== 'string' ||
+    typeof value.explanation !== 'string'
+  ) return null
+  return {
+    id: value.id,
+    medicine: value.medicine,
+    source: value.source,
+    destination: value.destination,
+    quantity: value.quantity,
+    arrival_days: value.arrival_days,
+    lot: value.lot,
+    expires_on: value.expires_on,
+    status: value.status,
+    explanation: value.explanation,
+  }
+}
+
+// this keeps malformed transport routes from reaching cold chain summaries
+function normalizeTransportRoute(value: unknown): TransportRoute | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.source !== 'string' ||
+    typeof value.destination !== 'string' ||
+    !isNonNegativeNumber(value.arrival_days) ||
+    typeof value.cold_chain_available !== 'boolean' ||
+    !isNonNegativeNumber(value.capacity_units) ||
+    !isNonNegativeNumber(value.committed_units) ||
+    !isNonNegativeNumber(value.remaining_units) ||
+    typeof value.explanation !== 'string'
+  ) return null
+  return {
+    source: value.source,
+    destination: value.destination,
+    arrival_days: value.arrival_days,
+    cold_chain_available: value.cold_chain_available,
+    capacity_units: value.capacity_units,
+    committed_units: value.committed_units,
+    remaining_units: value.remaining_units,
+    explanation: value.explanation,
+  }
+}
+
+// this keeps malformed medicine requirements out of transport comparisons
+function normalizeColdChainMedicine(value: unknown): { id: string; name: string } | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string') return null
+  return { id: value.id, name: value.name }
+}
+
+// this keeps malformed procurement recommendations out of operator decisions
+function normalizeProcurement(value: unknown): Procurement | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.facility !== 'string' ||
+    typeof value.medicine !== 'string' ||
+    !isNonNegativeNumber(value.quantity) ||
+    !isNonNegativeNumber(value.lead_days) ||
+    typeof value.explanation !== 'string'
+  ) return null
+  return {
+    facility: value.facility,
+    medicine: value.medicine,
+    quantity: value.quantity,
+    lead_days: value.lead_days,
+    explanation: value.explanation,
+  }
+}
+
+// this keeps malformed model diagnostics from being formatted as valid metrics
+function normalizeModel(value: unknown): Dashboard['model'] | null {
+  if (!isRecord(value) || !isRecord(value.validation)) return null
+  const validation = value.validation
+  if (
+    typeof value.name !== 'string' ||
+    typeof value.description !== 'string' ||
+    typeof validation.method !== 'string' ||
+    !isNonNegativeNumber(validation.observations) ||
+    !isNonNegativeNumber(validation.mae) ||
+    !isNonNegativeNumber(validation.training_mean_baseline_mae) ||
+    typeof validation.limitations !== 'string'
+  ) return null
+  return {
+    name: value.name,
+    description: value.description,
+    validation: {
+      method: validation.method,
+      observations: validation.observations,
+      mae: validation.mae,
+      training_mean_baseline_mae: validation.training_mean_baseline_mae,
+      limitations: validation.limitations,
+    },
+  }
+}
+
+// this filters invalid collection rows while preserving valid dashboard data
+function normalizeItems<T>(value: unknown, normalize: (entry: unknown) => T | null): T[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const item = normalize(entry)
+    return item ? [item] : []
+  })
+}
+
+// this validates server dashboard and replay state before rendering it
+export function normalizeSession(value: unknown): DashboardSession {
+  if (!isRecord(value)) throw new Error('Dashboard response is invalid')
+  if (!isRecord(value.state) || !isRecord(value.dashboard)) throw new Error('Dashboard session is incomplete')
+  const dashboard = value.dashboard
+  const state = value.state
+  const summary = normalizeSummary(dashboard.summary)
+  const model = normalizeModel(dashboard.model)
+  if (!summary || !model) throw new Error('Dashboard response is incomplete')
+  if (!isNonNegativeNumber(state.demand_multiplier) || !isSimulationActionList(state.actions)) {
+    throw new Error('Simulation state is invalid')
+  }
+  if (state.actions.length > 0 && typeof state.origin_date !== 'string') {
+    throw new SimulationResponseError(409, 'The server did not return the original simulation date for saved actions. Reset the demo to start a new session safely.')
+  }
+  const constraints = isRecord(dashboard.transport_constraints) ? dashboard.transport_constraints : {}
+  return {
+    state: {
+      demand_multiplier: state.demand_multiplier,
+      actions: state.actions,
+      ...(typeof state.origin_date === 'string' ? { origin_date: state.origin_date } : {}),
+    },
+    dashboard: {
+      as_of: typeof dashboard.as_of === 'string' ? dashboard.as_of : '',
+      summary,
+      risks: normalizeItems(dashboard.risks, normalizeRisk),
+      expiry: normalizeItems(dashboard.expiry, normalizeExpiry),
+      transfers: normalizeItems(dashboard.transfers, normalizeTransfer),
+      transport_constraints: {
+        cold_chain_medicines: normalizeItems(constraints.cold_chain_medicines, normalizeColdChainMedicine),
+        routes: normalizeItems(constraints.routes, normalizeTransportRoute),
+      },
+      procurement: normalizeItems(dashboard.procurement, normalizeProcurement),
+      model,
+      consumption_history: normalizeConsumptionHistory(dashboard.consumption_history),
+    },
+  }
+}
+
+// this submits guest replay state and converts api failures into recoverable errors
+export async function submitSimulation(state: SimulationState, fallbackMessage: string): Promise<DashboardSession> {
+  const response = await fetch('/api/simulate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+  })
+  if (!response.ok) {
+    const payload: unknown = await response.json().catch(() => null)
+    const detail = isRecord(payload) && typeof payload.detail === 'string'
+      ? payload.detail
+      : `${fallbackMessage} (${response.status})`
+    throw new SimulationResponseError(response.status, detail)
+  }
+  const payload: unknown = await response.json().catch(() => null)
+  return normalizeSession(payload)
+}
+
+// this retrieves the dashboard and preserves the legacy replay reset safeguard
+export async function getDashboard(): Promise<DashboardSession> {
+  const savedState = readSessionState()
+  if (savedState.actions.length > 0 && !savedState.origin_date) {
+    throw new SimulationResponseError(409, 'Saved demo actions do not include their original simulation date. Reset the demo to start a new session safely; the old decisions will not be replayed.')
+  }
+  return submitSimulation(savedState, 'Dashboard unavailable')
+}
