@@ -18,11 +18,150 @@ async function tabTo(page: Page, target: Locator) {
   throw new Error("Target was not reachable by keyboard navigation");
 }
 
+// this supplies stable history data while exercising the dashboard api contract
+async function mockConsumptionHistory(page: Page, includeHistory = true) {
+  const history = [
+    {
+      id: "north|medicine-a",
+      facility: "North Clinic",
+      medicine: "Amoxicillin",
+      daily_demand: 18,
+      observations: [
+        { date: "2026-04-01", quantity: 12 }, { date: "2026-04-02", quantity: 15 },
+        { date: "2026-04-03", quantity: 14 }, { date: "2026-04-04", quantity: 20 },
+        { date: "2026-04-05", quantity: 18 }, { date: "2026-04-06", quantity: 17 },
+        { date: "2026-04-07", quantity: 23 }, { date: "2026-04-08", quantity: 19 },
+        { date: "2026-04-09", quantity: 25 }, { date: "2026-04-10", quantity: 21 },
+        { date: "2026-04-11", quantity: 24 }, { date: "2026-04-12", quantity: 16 },
+        { date: "2026-04-13", quantity: 22 }, { date: "2026-04-14", quantity: 26 },
+      ],
+    },
+    {
+      id: "south|medicine-b",
+      facility: "South Clinic",
+      medicine: "Insulin",
+      daily_demand: 6,
+      observations: [
+        { date: "2026-04-01", quantity: 4 }, { date: "2026-04-02", quantity: 6 },
+        { date: "2026-04-03", quantity: 5 }, { date: "2026-04-04", quantity: 8 },
+        { date: "2026-04-05", quantity: 7 }, { date: "2026-04-06", quantity: 6 },
+        { date: "2026-04-07", quantity: 9 }, { date: "2026-04-08", quantity: 5 },
+        { date: "2026-04-09", quantity: 10 }, { date: "2026-04-10", quantity: 6 },
+        { date: "2026-04-11", quantity: 8 }, { date: "2026-04-12", quantity: 7 },
+        { date: "2026-04-13", quantity: 9 }, { date: "2026-04-14", quantity: 11 },
+      ],
+    },
+  ];
+  const risks = [
+    {
+      id: "north|medicine-a", facility: "North Clinic", medicine: "Amoxicillin", stock: 60,
+      daily_demand: 18, days_left: 3.3, stockout_date: "2026-04-18", status: "critical", explanation: "High simulated demand.",
+    },
+    {
+      id: "south|medicine-b", facility: "South Clinic", medicine: "Insulin", stock: 42,
+      daily_demand: 6, days_left: 7, stockout_date: "2026-04-22", status: "high", explanation: "Monitor upcoming need.",
+    },
+  ];
+
+  await page.route("**/api/health", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  await page.route("**/api/simulate", async (route) => {
+    const requestState = route.request().postDataJSON() as { demand_multiplier?: number; actions?: unknown[] };
+    const multiplier = requestState.demand_multiplier ?? 1;
+    const currentRisks = risks.map((risk) => ({ ...risk, daily_demand: Number((risk.daily_demand * multiplier).toFixed(1)) }));
+    const response = {
+      state: { demand_multiplier: multiplier, actions: requestState.actions ?? [], origin_date: "2026-04-15" },
+      dashboard: {
+        as_of: "2026-04-15",
+        summary: { facilities: 2, medicines: 2, critical: 1, expiring_units: 0 },
+        risks: currentRisks,
+        expiry: [],
+        transfers: [],
+        transport_constraints: { cold_chain_medicines: [], routes: [] },
+        procurement: [],
+        model: {
+          name: "Synthetic planning model",
+          description: "A simulated demand estimate for testing.",
+          validation: { method: "test fixture", observations: 14, mae: 1, training_mean_baseline_mae: 2, limitations: "Synthetic test data only." },
+        },
+        ...(includeHistory ? {
+          consumption_history: history.map((series) => ({
+            ...series,
+            daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
+          })),
+        } : {}),
+      },
+    };
+    await route.fulfill({ json: response });
+  });
+}
+
 // keeps the primary landmark and heading available to assistive technology
 test("home route exposes a main landmark and page heading", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+});
+
+// this checks the default critical series, visible units, historical table, and accessible chart text
+test("consumption history defaults to critical demand and exposes its generated values accessibly", async ({ page }) => {
+  await mockConsumptionHistory(page);
+  await page.goto("/");
+
+  const historyRegion = page.getByRole("region", { name: "Consumption history" });
+  await expect(historyRegion).toBeVisible();
+  await expect(historyRegion.getByText("Generated historical consumption is simulated, not live facility data.")).toBeVisible();
+  await expect(page.getByLabel("Facility and medicine")).toHaveValue("north|medicine-a");
+  await expect(historyRegion.getByRole("img", { name: /14 historical daily values from Apr 1 to Apr 14/ })).toBeVisible();
+  await expect(historyRegion.locator(".consumption-bar-slot")).toHaveCount(14);
+  await expect(historyRegion.getByText("Units per day", { exact: true })).toBeVisible();
+  await expect(historyRegion.getByText("Historical simulated consumption", { exact: true })).toBeVisible();
+  await expect(historyRegion.getByText("Seven-day average forecast summary", { exact: true })).toBeVisible();
+  await expect(historyRegion.locator(".forecast-value")).toHaveText("18 units per day");
+
+  await historyRegion.getByText("View historical values in a table").click();
+  const historicalTable = historyRegion.getByRole("table", { name: "Historical consumption values" });
+  await expect(historicalTable.getByRole("row")).toHaveCount(15);
+  await expect(historicalTable.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("Apr 1");
+  await expect(historicalTable.getByRole("row").nth(1).getByRole("cell").nth(1)).toHaveText("12");
+  await expectAccessible(page);
+});
+
+// this verifies selection and scenario forecasts move while generated historical readings stay fixed
+test("selected consumption history keeps its observations when a demand scenario changes", async ({ page }) => {
+  await mockConsumptionHistory(page);
+  const initialResponse = page.waitForResponse((response) => response.url().endsWith("/api/simulate") && response.request().method() === "POST");
+  await page.goto("/");
+  const initialPayload = await (await initialResponse).json();
+  const historyRegion = page.getByRole("region", { name: "Consumption history" });
+  await page.getByLabel("Facility and medicine").selectOption("south|medicine-b");
+  await expect(historyRegion.getByRole("img", { name: /South Clinic, Insulin/ })).toBeVisible();
+  await expect(historyRegion.locator(".forecast-value")).toHaveText("6 units per day");
+  await historyRegion.getByText("View historical values in a table").click();
+  const historicalTable = historyRegion.getByRole("table", { name: "Historical consumption values" });
+  const historyBeforeScenario = await historicalTable.innerText();
+
+  const slider = page.getByRole("slider", { name: /^Demand change/ });
+  await slider.fill("1.4");
+  const scenarioResponse = page.waitForResponse((response) => response.url().endsWith("/api/simulate") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Run demand scenario" }).click();
+  const scenarioPayload = await (await scenarioResponse).json();
+  const selectedResponse = scenarioPayload.dashboard.consumption_history.find((series: { id: string }) => series.id === "south|medicine-b");
+  const matchingRisk = scenarioPayload.dashboard.risks.find((risk: { id: string }) => risk.id === "south|medicine-b");
+  expect(selectedResponse.daily_demand).toBe(matchingRisk.daily_demand);
+  expect(selectedResponse.daily_demand).not.toBe(initialPayload.dashboard.consumption_history.find((series: { id: string }) => series.id === "south|medicine-b").daily_demand);
+  await expect(historyRegion.locator(".forecast-value")).toHaveText(`${selectedResponse.daily_demand} units per day`);
+  expect(await historicalTable.innerText()).toBe(historyBeforeScenario);
+  await expectAccessible(page);
+});
+
+// this keeps older api deployments informative without inventing a historical chart
+test("older dashboard responses show an empty consumption history state", async ({ page }) => {
+  await mockConsumptionHistory(page, false);
+  await page.goto("/");
+  const historyRegion = page.getByRole("region", { name: "Consumption history" });
+  await expect(historyRegion.getByText("No historical consumption data is available yet. Older dashboard responses may not include this section.")).toBeVisible();
+  await expect(historyRegion.getByRole("img")).toHaveCount(0);
+  await expectAccessible(page);
 });
 
 // verifies the supply workflow from reset through proposal persistence and a second reset

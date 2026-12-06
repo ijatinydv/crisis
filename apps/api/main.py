@@ -181,7 +181,11 @@ def create_app() -> FastAPI:
         with simulation_database(origin_date=payload.origin_date) as db:
             replay_actions(db, payload)
             create_proposals(db)
-            return {"dashboard": build_dashboard(db), "state": payload.model_dump(mode="json")}
+            dashboard = build_dashboard(db)
+            return {
+                "dashboard": dashboard,
+                "state": payload.model_dump(mode="json"),
+            }
 
     return app
 
@@ -339,6 +343,40 @@ def forecast_demand(db: sqlite3.Connection) -> tuple[dict[tuple[str, str], float
     multiplier = float(db.execute("SELECT value FROM settings WHERE key='demand_multiplier'").fetchone()[0])
     report = {**model, "validation": dict(model["validation"])}
     return {key: value * multiplier for key, value in base_forecast}, report
+
+
+# this helper exposes source demand separately from scenario-adjusted forecasts
+def build_consumption_history(db: sqlite3.Connection, risks: list[dict[str, object]]) -> list[dict[str, object]]:
+    rows = db.execute(
+        """
+        WITH ranked_demand AS (
+            SELECT facility, medicine_id, day, quantity,
+                   ROW_NUMBER() OVER (PARTITION BY facility, medicine_id ORDER BY day DESC) AS recency
+            FROM demand
+            WHERE day <= ?
+        )
+        SELECT facility, medicine_id, day, quantity
+        FROM ranked_demand
+        WHERE recency <= 14
+        ORDER BY facility, medicine_id, day
+        """,
+        (simulation_date(db).isoformat(),),
+    ).fetchall()
+    observations: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for row in rows:
+        key = (row["facility"], row["medicine_id"])
+        observations.setdefault(key, []).append({"date": row["day"], "quantity": round(float(row["quantity"]), 2)})
+    medicine_ids = {name: medicine_id for medicine_id, name in MEDICINES}
+    return [
+        {
+            "id": risk["id"],
+            "facility": risk["facility"],
+            "medicine": risk["medicine"],
+            "daily_demand": risk["daily_demand"],
+            "observations": observations.get((risk["facility"], medicine_ids[risk["medicine"]]), []),
+        }
+        for risk in risks
+    ]
 
 
 # this cache reuses trained predictions for identical seeded histories across replay events
@@ -566,7 +604,7 @@ def get_pending_transfer(db: sqlite3.Connection, transfer_id: str) -> sqlite3.Ro
     return transfer
 
 
-# this helper exposes decisions with the route limits that make them safe to evaluate
+# this dashboard owns data shared by guest and shared replay responses
 def build_dashboard(db: sqlite3.Connection) -> dict[str, object]:
     forecast, model = forecast_demand(db)
     today = simulation_date(db)
@@ -621,7 +659,7 @@ def build_dashboard(db: sqlite3.Connection) -> dict[str, object]:
             if quantity:
                 procurement.append({"facility": facility, "medicine": medicine_name, "quantity": quantity, "lead_days": lead_days, "explanation": f"Target covers {lead_days} lead days plus 7 buffer days, net of stock, in-transit transfers, and open orders."})
     critical = sum(item["status"] == "critical" for item in risks)
-    return {"as_of": today.isoformat(), "summary": {"facilities": len(FACILITIES), "medicines": len(MEDICINES), "critical": critical, "expiring_units": expiry_units}, "risks": risks, "expiry": expiry, "transfers": transfers, "procurement": procurement, "model": model, "transport_constraints": {"cold_chain_medicines": cold_chain_medicines, "routes": transport_routes}}
+    return {"as_of": today.isoformat(), "summary": {"facilities": len(FACILITIES), "medicines": len(MEDICINES), "critical": critical, "expiring_units": expiry_units}, "risks": risks, "consumption_history": build_consumption_history(db, risks), "expiry": expiry, "transfers": transfers, "procurement": procurement, "model": model, "transport_constraints": {"cold_chain_medicines": cold_chain_medicines, "routes": transport_routes}}
 
 
 app = create_app()
