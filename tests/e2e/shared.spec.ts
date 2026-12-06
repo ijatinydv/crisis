@@ -185,7 +185,7 @@ for (const status of [401, 403]) {
       await route.fulfill({ status, json: { detail: 'authorization denied' } });
     });
     await signIn(page);
-    await expect(page.getByRole('alert')).toContainText(status === 401 ? 'no longer authorized' : 'not authorized');
+    await expect(page.getByRole('alert').filter({ hasText: status === 401 ? 'no longer authorized' : 'not authorized' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Shared supply scenario' })).toBeVisible();
     await expect(page.getByText(/Guest demo — simulated and unauthenticated/i)).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Shared transfer proposals' })).toHaveCount(0);
