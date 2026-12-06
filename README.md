@@ -29,9 +29,10 @@ Hospitals and clinics can experience medicine shortages while usable stock sits 
 ## How the demo works
 
 1. In **Overview**, scan network summaries and the **Stockout watch** for facility-level days of cover, projected stockout dates, and priority.
-2. Use **Pressure-test demand** to change the scenario and choose **Run demand scenario**. Review how risks and suggested actions change; **Reset demo data** returns to the starting scenario.
-3. Review **Transfer proposals** for the source, destination, medicine, quantity, transit time, lot, and expiry. Approve or reject a proposal; the confirmation and updated dashboard remain simulated.
-4. Compare the **Expiry watch**, **Procurement needs**, and **Forecast model** panels to understand the constraints behind the recommendations.
+2. In **Consumption history**, choose a facility and medicine to inspect the most recent 14 simulated observations alongside the seven-day average forecast. Expand the values table for the exact daily figures. The model is trained on the preceding 70 days; the displayed 14 are held out for evaluation, not used to fit it.
+3. Review **Transfer proposals** for the source, destination, medicine, quantity, transit time, lot, expiry, and handling constraints. Approve or reject a proposal; the confirmation and updated dashboard remain simulated.
+4. Compare the **Expiry watch**, **Procurement needs**, and **Forecast model** panels to understand the assumptions behind the recommendations.
+5. Use **Pressure-test demand** and choose **Run demand scenario** to see how risks change; **Reset demo data** returns to the starting scenario.
 
 ## What it does
 
@@ -43,7 +44,7 @@ Hospitals and clinics can experience medicine shortages while usable stock sits 
 
 ## Forecast method and limits
 
-The default model is an 80-tree `RandomForestRegressor` with weekday and trend inputs. Its check uses 84 days of seeded synthetic facility history, holds out the final 14 days chronologically (224 observations), and compares mean absolute error (MAE) with a training-mean baseline. The dashboard shows the validation summary; automated API tests check the synthetic holdout against that baseline. This is a small, synthetic consistency check—not independent validation, a clinical study, or evidence of accuracy on real demand. A separate [stress-test benchmark](docs/forecast-validation.md) compares the model with seasonal-naive and rolling-mean baselines on independently generated synthetic series, including demand shocks. The current forest does not consistently beat simpler baselines; the report includes limitations and reproducible results. No real-world accuracy claim is made. Local environments can use a deterministic trend fallback if scikit-learn is unavailable; Vercel requires scikit-learn and fails at startup rather than silently switching methods.
+The default model is an 80-tree `RandomForestRegressor` with weekday and trend inputs. Its check uses 84 days of seeded synthetic facility history, trains on the first 70 days, holds out the final 14 days chronologically (224 observations), and compares mean absolute error (MAE) with a training-mean baseline. The currently deployed model is not refit on the final 14 days after this check. The dashboard shows the validation summary; automated API tests check the synthetic holdout against that baseline. This is a small, synthetic consistency check—not independent validation, a clinical study, or evidence of accuracy on real demand. A separate [stress-test benchmark](docs/forecast-validation.md) compares the model with seasonal-naive and rolling-mean baselines on independently generated synthetic series, including demand shocks. The current forest does not consistently beat simpler baselines; the report includes limitations and reproducible results. No real-world accuracy claim is made. Local environments can use a deterministic trend fallback if scikit-learn is unavailable; Vercel requires scikit-learn and fails at startup rather than silently switching methods.
 
 ## Architecture
 
