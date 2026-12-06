@@ -4,7 +4,27 @@
 
 > **Simulation only:** facilities, medicines, inventory, demand, routes, forecasts, and decisions are synthetic. Approvals do not move stock, whether in guest or optional shared mode. Forecasts have not been validated for clinical or operational use. Do not enter patient data or use this prototype to make real supply decisions.
 
-**Live demo:** [fieldnote-wheat.vercel.app](https://fieldnote-wheat.vercel.app/)
+**Live demo:** [fieldnote-wheat.vercel.app](https://fieldnote-wheat.vercel.app/) — choose **Guest demo**; no login or API key is required.
+
+## Chosen vertical: healthcare supply chains
+
+Hospitals and clinics can experience medicine shortages while usable stock sits elsewhere or approaches expiry. Fieldnote models a regional network and supports a supply coordinator in spotting shortages early, reviewing possible redistribution, and planning procurement. It is a decision-support simulation, not a patient-facing or clinical system.
+
+## Approach and decision logic
+
+1. **Forecast demand:** use seeded daily consumption for each facility and medicine to estimate the next seven days with a random forest. A chronological holdout compares the model with a simple baseline; the estimate is not a guarantee.
+2. **Project stockout and expiry:** simulate daily demand against individual lots in first-expiry-first-out order, removing expired stock and adding eligible in-transit transfers at their arrival. Flag a shortage as critical at three days or less and watch at seven days or less; show projected expiry exposure for lots within 90 days.
+3. **Propose redistribution:** identify an expected seven-day shortfall and a matching donor lot. A candidate must arrive before the projected stockout, remain usable beyond transit plus seven days, respect cold-chain compatibility and remaining route capacity, and leave the donor the greater of ten units or five days of predicted demand. Pending proposals reserve capacity and stock but are not counted as confirmed incoming supply.
+4. **Plan procurement:** project unmet demand across supplier lead time plus a seven-day buffer, accounting for usable inventory, eligible in-transit transfers and existing orders. Recommend only the remaining whole-unit shortfall.
+5. **Explain and review:** display the inputs, expected dates, route and reserve constraints for each recommendation, with model validation in the dashboard. Confirming or rejecting a proposal updates the simulated outlook; it never dispatches stock or places an order.
+
+## Assumptions and boundaries
+
+- All facilities, medicines, lots, demand, orders, routes, capacities and lead times are **synthetic**. Four facilities and four fixed medicine identities make the scenario reproducible; no real patient or inventory data is used.
+- A medicine's units are interchangeable only within the exact seeded medicine identity. There is no clinical substitution, patient-level demand, cost optimization or real supplier/transport integration.
+- The demand forecast is a seven-day average used in forward projections. Forecasts are uncertain; the current interface does not provide calibrated prediction intervals. Risk thresholds, reserves, expiry window and buffers above are demonstration policy choices, not clinical rules.
+- Route travel times, unit capacities and cold-chain availability are fixed simulated inputs. Pending and in-transit transfers share the stated route capacity; they do not represent a live delivery schedule.
+- Each simulation is anchored to a fixed origin date. Guest actions stay in that browser and are not authenticated or a shared audit record; optional Shared mode needs separately configured Supabase and remains a simulation.
 
 ## How the demo works
 
