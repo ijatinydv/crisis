@@ -38,7 +38,8 @@ a { color: inherit; }
 .connection-offline .connection-dot { background: var(--red); }
 .connection-checking .connection-dot { background: #ba8745; }
 .workspace-name { color: #59665e; border-left: 1px solid var(--line); padding-left: 20px; }
-.avatar { border: 1px solid #dce3dc; border-radius: 50%; width: 31px; height: 31px; color: var(--pine); background: #edf3ee; font-size: 10px; font-weight: 700; }
+/* this keeps decorative initials aligned after removing the nonfunctional profile control */
+.avatar { display: inline-flex; align-items: center; justify-content: center; border: 1px solid #dce3dc; border-radius: 50%; width: 31px; height: 31px; color: var(--pine); background: #edf3ee; font-size: 10px; font-weight: 700; }
 .page { max-width: 1440px; padding: 25px 48px 0; margin: 0 auto; }
 .notice-strip { min-height: 36px; border: 1px solid #e6e6d9; border-radius: 5px; background: #f0f0e8; color: #58635b; display: flex; align-items: center; padding: 7px 12px; font-size: 11px; line-height: 1.5; }
 .notice-strip strong { color: #414c44; font-weight: 600; }
@@ -82,7 +83,7 @@ h1 em { color: var(--pine); font-weight: 400; }
 .text-link span { padding-left: 3px; }
 .text-link:hover { text-decoration: underline; }
 .table-wrap, .procurement-table-wrap { width: 100%; overflow-x: auto; }
-.table-wrap:focus-visible { outline: 3px solid #378c7b; outline-offset: -3px; }
+.table-wrap:focus-visible, .procurement-table-wrap:focus-visible, .consumption-table-wrap:focus-visible { outline: 3px solid #378c7b; outline-offset: -3px; }
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
 thead { background: #f8f9f6; }
 th { padding: 9px 11px; color: #5b675f; font-size: 8px; font-weight: 700; letter-spacing: .65px; }
