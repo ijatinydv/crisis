@@ -22,6 +22,21 @@ interface Risk {
   explanation: string
 }
 
+// this pairs every generated historical quantity with the calendar day it represents
+interface ConsumptionObservation {
+  date: string
+  quantity: number
+}
+
+// this distinguishes synthetic historical records from the current demand estimate
+interface ConsumptionHistory {
+  id: string
+  facility: string
+  medicine: string
+  daily_demand: number
+  observations: ConsumptionObservation[]
+}
+
 // these fields identify lots that may expire before they are used
 interface Expiry {
   facility: string
@@ -91,6 +106,8 @@ export interface Dashboard {
   transport_constraints: TransportConstraints
   procurement: Procurement[]
   model: { name: string; description: string; validation: ModelValidation }
+  // this stays optional so dashboards from older api versions remain usable
+  consumption_history?: ConsumptionHistory[]
 }
 
 // this records actions needed to reproduce the guest simulation
@@ -167,6 +184,44 @@ function label(value: string): string {
   return value.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
+// this drops malformed history records while keeping older responses safe to display
+function normalizeConsumptionHistory(value: unknown): ConsumptionHistory[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry): ConsumptionHistory[] => {
+    if (!entry || typeof entry !== 'object') return []
+    const series = entry as Partial<ConsumptionHistory>
+    if (
+      typeof series.id !== 'string' ||
+      typeof series.facility !== 'string' ||
+      typeof series.medicine !== 'string' ||
+      typeof series.daily_demand !== 'number' ||
+      !Number.isFinite(series.daily_demand) ||
+      series.daily_demand < 0
+    ) return []
+    const observations = Array.isArray(series.observations)
+      ? series.observations.flatMap((item): ConsumptionObservation[] => {
+        if (!item || typeof item !== 'object') return []
+        const observation = item as Partial<ConsumptionObservation>
+        if (
+          typeof observation.date !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(observation.date) ||
+          typeof observation.quantity !== 'number' ||
+          !Number.isFinite(observation.quantity) ||
+          observation.quantity < 0
+        ) return []
+        return [{ date: observation.date, quantity: observation.quantity }]
+      }).sort((left, right) => left.date.localeCompare(right.date))
+      : []
+    return [{
+      id: series.id,
+      facility: series.facility,
+      medicine: series.medicine,
+      daily_demand: series.daily_demand,
+      observations,
+    }]
+  })
+}
+
 // this retrieves the dashboard and reports malformed or unavailable responses
 async function getDashboard(): Promise<DashboardSession> {
   const savedState = readSessionState()
@@ -222,6 +277,7 @@ function normalizeSession(value: unknown): DashboardSession {
       },
       procurement: Array.isArray(dashboard.procurement) ? dashboard.procurement : [],
       model: dashboard.model,
+      consumption_history: normalizeConsumptionHistory(dashboard.consumption_history),
     },
   }
 }
@@ -236,6 +292,7 @@ export default function App() {
   const [health, setHealth] = useState<'checking' | 'online' | 'offline'>('checking')
   const [busy, setBusy] = useState('')
   const [scenario, setScenario] = useState(1)
+  const [selectedConsumptionId, setSelectedConsumptionId] = useState('')
   const [notice, setNotice] = useState('')
   const [conflictRequiresReset, setConflictRequiresReset] = useState(false)
 
@@ -331,6 +388,18 @@ export default function App() {
   }
 
   const pendingTransfers = dashboard?.transfers.filter((transfer) => ['pending', 'proposed'].includes(transfer.status.toLowerCase())) ?? []
+  const consumptionHistory = dashboard?.consumption_history ?? []
+  const criticalRiskHistory = consumptionHistory.find((series) =>
+    dashboard?.risks.some((risk) => risk.id === series.id && risk.status.toLowerCase() === 'critical'),
+  )
+  const selectedConsumption = consumptionHistory.find((series) => series.id === selectedConsumptionId)
+    ?? criticalRiskHistory
+    ?? consumptionHistory[0]
+  const highestObservedConsumption = selectedConsumption?.observations.reduce(
+    (highest, observation) => Math.max(highest, observation.quantity),
+    0,
+  ) ?? 0
+  const consumptionAxisMaximum = Math.max(1, Math.ceil(highestObservedConsumption / 10) * 10)
 
   return (
     <div className="app-shell">
@@ -419,6 +488,81 @@ export default function App() {
             </aside>
           </section>
 
+          <section className="panel consumption-panel" aria-labelledby="consumption-title">
+            <div className="panel-heading consumption-heading">
+              <div>
+                <p className="eyebrow">GENERATED HISTORY</p>
+                <h2 id="consumption-title">Consumption history</h2>
+                <p className="panel-description consumption-method-note">Most recent 14 days · held-out observations. These generated values are simulated, not live facility data or model-training input. The seven-day average estimate comes from the model trained on the preceding 70 days. Demand scenarios scale that estimate only; history stays unchanged.</p>
+              </div>
+              {consumptionHistory.length > 0 && <div className="consumption-select">
+                <label htmlFor="consumption-series">Facility and medicine</label>
+                <select
+                  id="consumption-series"
+                  value={selectedConsumption?.id ?? ''}
+                  onChange={(event) => setSelectedConsumptionId(event.target.value)}
+                >
+                  {consumptionHistory.map((series) => <option key={series.id} value={series.id}>{series.facility} — {series.medicine}</option>)}
+                </select>
+              </div>}
+            </div>
+            {selectedConsumption ? <>
+              <div className="consumption-legend" role="group" aria-label="Consumption history legend">
+                <span><span className="consumption-key history-key" aria-hidden="true" />Historical simulated consumption</span>
+                <span><span className="consumption-key forecast-key" aria-hidden="true" />Seven-day average forecast summary</span>
+              </div>
+              <div className="consumption-content">
+                {selectedConsumption.observations.length > 0 ? <figure className="consumption-chart-wrap">
+                  <div className="consumption-axis-title">Units per day</div>
+                  <div className="consumption-chart-row">
+                    <div className="consumption-y-axis" aria-hidden="true">
+                      <span>{number(consumptionAxisMaximum)}</span>
+                      <span>{number(Math.ceil(consumptionAxisMaximum / 2))}</span>
+                      <span>0</span>
+                    </div>
+                    <div className="consumption-scroll" role="group" tabIndex={0} aria-label="Scrollable historical consumption chart">
+                      <div
+                        className="consumption-plot"
+                        role="img"
+                        aria-label={`Generated simulated held-out consumption for ${selectedConsumption.facility}, ${selectedConsumption.medicine}: ${selectedConsumption.observations.length} historical daily values from ${date(selectedConsumption.observations[0].date)} to ${date(selectedConsumption.observations[selectedConsumption.observations.length - 1].date)}, measured in units per day.`}
+                      >
+                        <div className="consumption-bars" aria-hidden="true">
+                          {selectedConsumption.observations.map((observation) => {
+                            const barHeight = observation.quantity === 0
+                              ? 0
+                              : Math.max(3, (observation.quantity / consumptionAxisMaximum) * 100)
+                            return <div className="consumption-bar-slot" key={observation.date}>
+                              <span className="consumption-bar-value">{number(observation.quantity)}</span>
+                              <span className="consumption-bar-track"><span className="consumption-bar" style={{ height: `${barHeight}%` }} /></span>
+                              <span className="consumption-date">{date(observation.date)}</span>
+                            </div>
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <figcaption>Historical dates shown oldest to newest; each bar is a generated daily observation.</figcaption>
+                </figure> : <p className="empty-state consumption-empty">No historical observations are available for this series yet.</p>}
+                <aside className="consumption-forecast" aria-label="Seven-day average forecast">
+                  <span className="forecast-label">Seven-day average forecast</span>
+                  <strong className="forecast-value">{number(selectedConsumption.daily_demand)} <span>units per day</span></strong>
+                  <p>Seven-day average estimate from the model trained on the preceding 70 days. Scenarios scale this estimate only; held-out historical observations remain unchanged. This is one summary value, not a daily forecast series or confidence interval.</p>
+                </aside>
+              </div>
+              {selectedConsumption.observations.length > 0 && <details className="consumption-details">
+                <summary>View historical values in a table</summary>
+                <div className="consumption-table-wrap">
+                  <table aria-label="Historical consumption values">
+                    <thead><tr><th scope="col">Date</th><th scope="col">Historical quantity (units per day)</th></tr></thead>
+                    <tbody>{selectedConsumption.observations.map((observation) => <tr key={observation.date}>
+                      <td>{date(observation.date)}</td><td>{number(observation.quantity)}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+              </details>}
+            </> : <p className="empty-state consumption-empty">No historical consumption data is available yet. Older dashboard responses may not include this section.</p>}
+          </section>
+
           <section className="lower-grid">
             <article className="panel transfers-panel" id="transfers" aria-labelledby="transfers-title">
               <div className="panel-heading compact-heading"><div><p className="eyebrow">REDISTRIBUTION</p><h2 id="transfers-title">Transfer proposals <span className="heading-count">{pendingTransfers.length}</span></h2></div><span className="panel-aside">Reviewed before action</span></div>
@@ -470,7 +614,7 @@ export default function App() {
             </article>
             <aside className="model-card" aria-label="Forecast model information">
               <p className="eyebrow">FORECAST MODEL</p><h2>{dashboard.model.name}</h2><p className="model-description">{dashboard.model.description}</p>
-              <div className="validation"><span className="validation-mark" aria-hidden="true">✓</span><span><strong>Validation · {number(dashboard.model.validation.observations)} observations</strong><br />{dashboard.model.validation.method}; MAE {dashboard.model.validation.mae} vs {dashboard.model.validation.training_mean_baseline_mae} baseline.</span></div>
+              <div className="validation" role="group" aria-label="Synthetic model holdout evaluation metrics"><span><strong>Synthetic holdout · {number(dashboard.model.validation.observations)} observations</strong><br />{dashboard.model.validation.method}; synthetic holdout MAE: {dashboard.model.validation.mae}; Training-mean baseline MAE: {dashboard.model.validation.training_mean_baseline_mae}.</span></div>
               <p className="model-disclaimer">{dashboard.model.validation.limitations}</p>
             </aside>
           </section>
