@@ -51,6 +51,8 @@ jobs:
         run: npm --prefix apps/web run build
       - name: Compile API modules
         run: python -m compileall -q apps/api
+      - name: Check Python code quality
+        run: python -m ruff check apps/api
       - name: Run API tests
         env:
           SHARED_TEST_DATABASE_URL: postgresql://fieldnote_test:fieldnote_test@127.0.0.1:5432/fieldnote_test

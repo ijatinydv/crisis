@@ -19,7 +19,12 @@ async function tabTo(page: Page, target: Locator) {
 }
 
 // this supplies stable history data while exercising the dashboard api contract
-async function mockConsumptionHistory(page: Page, includeHistory = true) {
+async function mockConsumptionHistory(
+  page: Page,
+  options: { includeHistory?: boolean; malformedHistory?: boolean } = {},
+) {
+  const includeHistory = options.includeHistory ?? true;
+  const malformedHistory = options.malformedHistory ?? false;
   const history = [
     {
       id: "north|medicine-a",
@@ -90,10 +95,12 @@ async function mockConsumptionHistory(page: Page, includeHistory = true) {
           },
         },
         ...(includeHistory ? {
-          consumption_history: history.map((series) => ({
-            ...series,
-            daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
-          })),
+          consumption_history: malformedHistory
+            ? [{ id: "north|medicine-a" }]
+            : history.map((series) => ({
+                ...series,
+                daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
+              })),
         } : {}),
       },
       consumption_history: [{
@@ -174,12 +181,23 @@ test("selected consumption history keeps its observations when a demand scenario
 
 // this keeps older api deployments informative without inventing a historical chart
 test("older dashboard responses show an empty consumption history state", async ({ page }) => {
-  await mockConsumptionHistory(page, false);
+  await mockConsumptionHistory(page, { includeHistory: false });
   await page.goto("/");
   const historyRegion = page.getByRole("region", { name: "Consumption history" });
   await expect(historyRegion.getByText("No historical consumption data is available yet. Older dashboard responses may not include this section.")).toBeVisible();
   await expect(historyRegion.getByRole("img")).toHaveCount(0);
   await expectAccessible(page);
+});
+
+// this rejects malformed nested guest history before it can be shown as valid supply data
+test("guest dashboard reports malformed nested consumption history", async ({ page }) => {
+  await mockConsumptionHistory(page, { malformedHistory: true });
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Dashboard response has invalid consumption history record 1",
+  );
+  await expect(page.getByRole("region", { name: "Consumption history" })).toHaveCount(0);
 });
 
 // this keeps synthetic evaluation transparent without implying operational validation or accuracy
