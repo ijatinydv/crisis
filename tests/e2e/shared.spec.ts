@@ -166,7 +166,7 @@ test('signed-in user updates shared demand and transfer with verified audit deta
   await expect(page.getByRole('table')).toContainText('scenario.reset');
   await expect(page.getByRole('table')).toContainText('transfer.approved');
   const accessibility = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(accessibility.violations).toEqual([]);
   await page.getByRole('button', { name: 'Sign out' }).click();

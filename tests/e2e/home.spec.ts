@@ -4,7 +4,13 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 // this checks every rendered state against the same wcag requirements
 async function expectAccessible(page: Page) {
   const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .withTags([
+      "wcag2a",
+      "wcag2aa",
+      "wcag21a",
+      "wcag21aa",
+      "wcag22aa",
+    ])
     .analyze();
   expect(results.violations).toEqual([]);
 }
@@ -19,7 +25,19 @@ async function tabTo(page: Page, target: Locator) {
 }
 
 // this supplies stable history data while exercising the dashboard api contract
-async function mockConsumptionHistory(page: Page, includeHistory = true) {
+async function mockConsumptionHistory(
+  page: Page,
+  options: {
+    includeHistory?: boolean;
+    malformedHistory?: boolean;
+    malformedRisk?: boolean;
+    unprojectedStockout?: boolean;
+  } = {},
+) {
+  const includeHistory = options.includeHistory ?? true;
+  const malformedHistory = options.malformedHistory ?? false;
+  const malformedRisk = options.malformedRisk ?? false;
+  const unprojectedStockout = options.unprojectedStockout ?? false;
   const history = [
     {
       id: "north|medicine-a",
@@ -73,7 +91,11 @@ async function mockConsumptionHistory(page: Page, includeHistory = true) {
       dashboard: {
         as_of: "2026-04-15",
         summary: { facilities: 2, medicines: 2, critical: 1, expiring_units: 0 },
-        risks: currentRisks,
+        risks: malformedRisk
+          ? [{ id: "north|medicine-a" }]
+          : unprojectedStockout
+            ? currentRisks.map((risk, index) => index === 0 ? { ...risk, days_left: null, stockout_date: null } : risk)
+            : currentRisks,
         expiry: [],
         transfers: [],
         transport_constraints: { cold_chain_medicines: [], routes: [] },
@@ -90,10 +112,12 @@ async function mockConsumptionHistory(page: Page, includeHistory = true) {
           },
         },
         ...(includeHistory ? {
-          consumption_history: history.map((series) => ({
-            ...series,
-            daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
-          })),
+          consumption_history: malformedHistory
+            ? [{ id: "north|medicine-a" }]
+            : history.map((series) => ({
+                ...series,
+                daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
+              })),
         } : {}),
       },
       consumption_history: [{
@@ -174,12 +198,49 @@ test("selected consumption history keeps its observations when a demand scenario
 
 // this keeps older api deployments informative without inventing a historical chart
 test("older dashboard responses show an empty consumption history state", async ({ page }) => {
-  await mockConsumptionHistory(page, false);
+  await mockConsumptionHistory(page, { includeHistory: false });
   await page.goto("/");
   const historyRegion = page.getByRole("region", { name: "Consumption history" });
   await expect(historyRegion.getByText("No historical consumption data is available yet. Older dashboard responses may not include this section.")).toBeVisible();
   await expect(historyRegion.getByRole("img")).toHaveCount(0);
   await expectAccessible(page);
+});
+
+// this rejects malformed nested guest history before it can be shown as valid supply data
+test("guest dashboard reports malformed nested consumption history", async ({ page }) => {
+  await mockConsumptionHistory(page, { malformedHistory: true });
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Dashboard response has invalid consumption history record 1",
+  );
+  await expect(page.getByRole("region", { name: "Consumption history" })).toHaveCount(0);
+});
+
+// this prevents required dashboard data from rendering partially when the api entry is malformed
+test("guest dashboard fails closed on malformed required risk entries", async ({ page }) => {
+  await mockConsumptionHistory(page, { malformedRisk: true });
+  await page.goto("/");
+
+  const error = page.getByRole("alert");
+  await expect(error).toContainText("Could not update supply data.");
+  await expect(error).toContainText("Dashboard response has invalid stockout risks record 1");
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Stockout risk table" })).toHaveCount(0);
+});
+
+// this displays unavailable stockout projections without inventing dates or coverage
+test("guest dashboard labels null stockout projections as not projected", async ({ page }) => {
+  await mockConsumptionHistory(page, { unprojectedStockout: true });
+  await page.goto("/");
+
+  const northRisk = page
+    .getByRole("region", { name: "Stockout risk table" })
+    .getByRole("row")
+    .filter({ hasText: "North Clinic" })
+    .filter({ hasText: "Amoxicillin" });
+  await expect(northRisk.getByRole("cell").nth(3)).toHaveText("Not projected");
+  await expect(northRisk.getByRole("cell").nth(4)).toHaveText("Not projected");
 });
 
 // this keeps synthetic evaluation transparent without implying operational validation or accuracy
@@ -222,6 +283,7 @@ test("operator can review and approve a proposal, resume it, change demand, and 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     await page.evaluate(() => document.documentElement.clientWidth),
   );
+  await expectAccessible(page);
 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("Reset the demo to its starting supply data?");
@@ -504,6 +566,49 @@ test("guest simulation persists its server date and resets with empty action sta
   const savedAfterReset = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
   expect(savedAfterReset.actions).toEqual([]);
   expect(savedAfterReset.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+// this keeps corrupted guest decisions intact until the operator confirms a fresh session
+test("corrupted guest session storage is preserved until a confirmed reset loads the dashboard", async ({ page }) => {
+  const corruptedState = '{"demand_multiplier":0,"actions":[]}';
+  await page.addInitScript(
+    `localStorage.setItem("fieldnote.session-state", ${JSON.stringify(corruptedState)})`,
+  );
+  await page.goto("/");
+
+  const error = page.getByRole("alert");
+  await expect(error).toContainText("Saved demo state is invalid and was not replayed");
+  await expect(page.getByRole("button", { name: "Reset demo and start a new session" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("fieldnote.session-state"))).toBe(corruptedState);
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("Saved simulated decisions will be cleared");
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "Reset demo and start a new session" }).click();
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reset demo data" })).toBeVisible();
+
+  const resetState = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(resetState).toMatchObject({ demand_multiplier: 1, actions: [] });
+  expect(resetState.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+});
+
+// this allows explicit recovery when the server rejects a saved future simulation date
+test("server-rejected saved state offers a confirmed reset without discarding it first", async ({ page }) => {
+  const savedState = JSON.stringify({ demand_multiplier: 1, actions: [], origin_date: "2099-01-01" });
+  await page.addInitScript(`localStorage.setItem("fieldnote.session-state", ${JSON.stringify(savedState)})`);
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText("The server rejected the saved demo state");
+  expect(await page.evaluate(() => localStorage.getItem("fieldnote.session-state"))).toBe(savedState);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Reset demo and start a new session" }).click();
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  const resetState = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(resetState).toMatchObject({ demand_multiplier: 1, actions: [] });
+  expect(resetState.origin_date).not.toBe("2099-01-01");
 });
 
 // this prevents replaying legacy decisions whose original simulation seed is unknown
