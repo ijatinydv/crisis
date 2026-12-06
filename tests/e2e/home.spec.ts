@@ -4,7 +4,16 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 // this checks every rendered state against the same wcag requirements
 async function expectAccessible(page: Page) {
   const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .withTags([
+      "wcag2a",
+      "wcag2aa",
+      "wcag21a",
+      "wcag21aa",
+      "wcag22aa",
+      "wcag221",
+      "wcag222",
+      "wcag224",
+    ])
     .analyze();
   expect(results.violations).toEqual([]);
 }
@@ -19,7 +28,13 @@ async function tabTo(page: Page, target: Locator) {
 }
 
 // this supplies stable history data while exercising the dashboard api contract
-async function mockConsumptionHistory(page: Page, includeHistory = true) {
+async function mockConsumptionHistory(
+  page: Page,
+  options: { includeHistory?: boolean; malformedHistory?: boolean; malformedRisk?: boolean } = {},
+) {
+  const includeHistory = options.includeHistory ?? true;
+  const malformedHistory = options.malformedHistory ?? false;
+  const malformedRisk = options.malformedRisk ?? false;
   const history = [
     {
       id: "north|medicine-a",
@@ -73,7 +88,7 @@ async function mockConsumptionHistory(page: Page, includeHistory = true) {
       dashboard: {
         as_of: "2026-04-15",
         summary: { facilities: 2, medicines: 2, critical: 1, expiring_units: 0 },
-        risks: currentRisks,
+        risks: malformedRisk ? [{ id: "north|medicine-a" }] : currentRisks,
         expiry: [],
         transfers: [],
         transport_constraints: { cold_chain_medicines: [], routes: [] },
@@ -90,10 +105,12 @@ async function mockConsumptionHistory(page: Page, includeHistory = true) {
           },
         },
         ...(includeHistory ? {
-          consumption_history: history.map((series) => ({
-            ...series,
-            daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
-          })),
+          consumption_history: malformedHistory
+            ? [{ id: "north|medicine-a" }]
+            : history.map((series) => ({
+                ...series,
+                daily_demand: currentRisks.find((risk) => risk.id === series.id)!.daily_demand,
+              })),
         } : {}),
       },
       consumption_history: [{
@@ -174,12 +191,35 @@ test("selected consumption history keeps its observations when a demand scenario
 
 // this keeps older api deployments informative without inventing a historical chart
 test("older dashboard responses show an empty consumption history state", async ({ page }) => {
-  await mockConsumptionHistory(page, false);
+  await mockConsumptionHistory(page, { includeHistory: false });
   await page.goto("/");
   const historyRegion = page.getByRole("region", { name: "Consumption history" });
   await expect(historyRegion.getByText("No historical consumption data is available yet. Older dashboard responses may not include this section.")).toBeVisible();
   await expect(historyRegion.getByRole("img")).toHaveCount(0);
   await expectAccessible(page);
+});
+
+// this rejects malformed nested guest history before it can be shown as valid supply data
+test("guest dashboard reports malformed nested consumption history", async ({ page }) => {
+  await mockConsumptionHistory(page, { malformedHistory: true });
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Dashboard response has invalid consumption history record 1",
+  );
+  await expect(page.getByRole("region", { name: "Consumption history" })).toHaveCount(0);
+});
+
+// this prevents required dashboard data from rendering partially when the api entry is malformed
+test("guest dashboard fails closed on malformed required risk entries", async ({ page }) => {
+  await mockConsumptionHistory(page, { malformedRisk: true });
+  await page.goto("/");
+
+  const error = page.getByRole("alert");
+  await expect(error).toContainText("Could not update supply data.");
+  await expect(error).toContainText("Dashboard response has invalid stockout risks record 1");
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Stockout risk table" })).toHaveCount(0);
 });
 
 // this keeps synthetic evaluation transparent without implying operational validation or accuracy
@@ -222,6 +262,7 @@ test("operator can review and approve a proposal, resume it, change demand, and 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     await page.evaluate(() => document.documentElement.clientWidth),
   );
+  await expectAccessible(page);
 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("Reset the demo to its starting supply data?");
