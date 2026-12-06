@@ -595,6 +595,22 @@ test("corrupted guest session storage is preserved until a confirmed reset loads
   expect(resetState.origin_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 });
 
+// this allows explicit recovery when the server rejects a saved future simulation date
+test("server-rejected saved state offers a confirmed reset without discarding it first", async ({ page }) => {
+  const savedState = JSON.stringify({ demand_multiplier: 1, actions: [], origin_date: "2099-01-01" });
+  await page.addInitScript(`localStorage.setItem("fieldnote.session-state", ${JSON.stringify(savedState)})`);
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText("The server rejected the saved demo state");
+  expect(await page.evaluate(() => localStorage.getItem("fieldnote.session-state"))).toBe(savedState);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Reset demo and start a new session" }).click();
+  await expect(page.getByRole("region", { name: "Network at a glance" })).toBeVisible();
+  const resetState = await page.evaluate(() => JSON.parse(localStorage.getItem("fieldnote.session-state") ?? "{}"));
+  expect(resetState).toMatchObject({ demand_multiplier: 1, actions: [] });
+  expect(resetState.origin_date).not.toBe("2099-01-01");
+});
+
 // this prevents replaying legacy decisions whose original simulation seed is unknown
 test("legacy saved actions require an explicit reset before simulation", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("fieldnote.session-state", JSON.stringify({

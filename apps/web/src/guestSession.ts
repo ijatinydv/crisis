@@ -514,5 +514,12 @@ export async function getDashboard(): Promise<DashboardSession> {
   if (savedState.actions.length > 0 && !savedState.origin_date) {
     throw new SimulationResponseError(409, 'Saved demo actions do not include their original simulation date. Reset the demo to start a new session safely; the old decisions will not be replayed.')
   }
-  return submitSimulation(savedState, 'Dashboard unavailable')
+  try {
+    return await submitSimulation(savedState, 'Dashboard unavailable')
+  } catch (issue) {
+    if (issue instanceof SimulationResponseError && issue.status === 422) {
+      throw new SimulationResponseError(409, 'The server rejected the saved demo state. Reset the demo to start a new session; saved decisions have been left intact.')
+    }
+    throw issue
+  }
 }
